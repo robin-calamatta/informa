@@ -1,5 +1,5 @@
 // Service worker: makes the app open instantly and offline, and shows push notifications.
-const VERSION = "informa-20261121184547"; // stamped with a new value by every deploy, which is how phones know there is an update
+const VERSION = "informa-20261121232203"; // stamped with a new value by every deploy, which is how phones know there is an update
 const SHELL = ["/", "/index.html", "/styles.css", "/config.js", "/js/app.js", "/js/util.js", "/js/backend.js", "/vendor/supabase.js", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/apple-touch-icon.png", "/legal/terms.html", "/legal/privacy.html", "/legal/legal.css", "/legal/fill.js"];
 
 self.addEventListener("install", (e) => {
