@@ -1,0 +1,19 @@
+# Daily reminders for every company. `npm run setup` fills in the values below and the secrets.
+name = "informa-reminders"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+# 12:00 UTC = 7 am in Toronto in winter, 8 am in summer.
+[triggers]
+crons = ["0 12 * * *"]
+
+[vars]
+APP_URL = "https://informa-app.pages.dev"
+ALLOWED_ORIGINS = "https://informa-app.pages.dev,http://localhost:8788"
+PLATFORM_NAME = "informa"
+EMAIL_FROM_ADDRESS = ""
+
+# Secrets (set by `npm run setup`, or `npx wrangler secret put NAME` from this folder):
+#   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+#   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY
+#   RESEND_API_KEY   (optional: customer emails)

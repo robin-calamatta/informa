@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Reminder preferences</title>
+<style>
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f4f5f4;color:#16201a;display:grid;place-items:center;min-height:100vh;padding:20px;box-sizing:border-box}
+  .c{background:#fff;border-radius:16px;max-width:420px;width:100%;padding:28px;box-shadow:0 1px 3px rgba(0,0,0,.08);display:flex;flex-direction:column;gap:14px}
+  .b{display:flex;align-items:center;gap:10px;font-weight:750;font-size:1.05rem}.b img{height:32px;max-width:110px;object-fit:contain}
+  h1{font-size:1.3rem;margin:0}p{margin:0;line-height:1.5;color:#3d4d43}
+  button{border:0;border-radius:12px;padding:13px 18px;font:inherit;font-weight:700;cursor:pointer;width:100%;background:var(--brand,#1d6b3f);color:var(--ink,#fff)}
+</style>
+</head>
+<body><div class="c" id="box"><p>Loading…</p></div>
+<script src="/config.js"></script>
+<script src="/vendor/supabase.js"></script>
+<script>
+(async () => {
+  const box = document.getElementById("box");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const token = location.pathname.split("/").pop();
+  const cfg = window.APP_CONFIG || {};
+  const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { persistSession: false } });
+  const show = (info, title, text, button) => {
+    if (info && /^#[0-9a-f]{6}$/i.test(info.color)) document.body.style.setProperty("--brand", info.color);
+    box.innerHTML = `${info ? `<div class="b">${info.logo ? `<img src="${esc(info.logo)}" alt="">` : ""}<span>${esc(info.org)}</span></div>` : ""}<h1>${title}</h1><p>${text}</p>${button || ""}`;
+  };
+  const { data: info } = await sb.rpc("unsubscribe_info", { p_token: token });
+  if (!info) return show(null, "Link not recognized", "This link doesn't match any customer. Please contact the company directly and they'll update your preferences.");
+  const phone = info.phone ? ` at ${esc(info.phone)}` : "";
+  if (info.off) return show(info, "You're unsubscribed", `You won't get automatic reminders from ${esc(info.org)}. You can still reach them any time${phone}.`);
+  show(info, "Stop automatic reminders?", `You'll stop getting tune-up reminders and follow-up messages from ${esc(info.org)} by email and text.`, `<button id="go">Stop reminders</button>`);
+  document.getElementById("go").onclick = async () => {
+    const { error } = await sb.rpc("unsubscribe", { p_token: token });
+    if (error) return show(info, "Something went wrong", "Please try again, or contact the company directly.");
+    show(info, "You're unsubscribed", `You won't get any more automatic reminders from ${esc(info.org)}. You can still reach them any time${phone}.`);
+  };
+})();
+</script>
+</body>
+</html>

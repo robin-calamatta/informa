@@ -1,0 +1,22 @@
+{
+  "name": "informa",
+  "version": "1.0.0",
+  "description": "White-label customer and reminder app for HVAC companies",
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "deploy": "node scripts/setup.mjs --deploy-only",
+    "dev": "node scripts/dev.mjs",
+    "test": "node tests/schema.test.mjs && node tests/reminders.test.mjs && node tests/smtp.test.mjs && node tests/calendar.test.mjs && node tests/stripe.test.mjs && node tests/billing.test.mjs",
+    "vapid": "node scripts/generate-vapid.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.17",
+    "http_ece": "^1.2.1",
+    "wrangler": "^4.166.0"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@supabase/supabase-js": "^2.119.2"
+  }
+}
