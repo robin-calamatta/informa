@@ -1,0 +1,17 @@
+Greenleaf Mechanical
+Sales by Customer Detail
+January 1 - November 21, 2026
+
+,Date,Transaction Type,Num,Product/Service,Memo/Description,Qty,Sales Price,Amount,Balance
+"Marchetti, Linda",,,,,,,,,
+,03/14/2026,Invoice,1043,Furnace tune-up,Annual furnace tune-up,1,149.00,149.00,149.00
+,03/14/2026,Invoice,1043,Filter,16x25x1 filter,1,24.00,24.00,173.00
+,05/02/2026,Payment,,,,,,"-173.00",0
+Total for Marchetti, Linda,,,,,,,,173.00,
+Hassan Family,,,,,,,,,
+,10/28/2026,Invoice,1102,Repair,No heat - replaced igniter,1,"1,240.50","1,240.50",
+,11/02/2026,Credit Memo,1110,,Goodwill credit,,,-40.00,
+Total for Hassan Family,,,,,,,,1200.50,
+New Person Inc,,,,,,,,,
+,23/09/2026,Sales Receipt,1088,Install,New furnace install,1,6500,6500,
+TOTAL,,,,,,,,7873.50,

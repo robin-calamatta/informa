@@ -369,3 +369,21 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .coach-bubble .install-steps { color: var(--muted); margin-bottom: 14px; }
 .coach-actions .btn.quiet[data-act="tour-skip"] { margin-right: auto; }
 .coach-bubble .install-steps { text-align: left; }
+
+/* import */
+.file-btn { position: relative; cursor: pointer; }
+.imp-map { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+@media (max-width: 520px) { .imp-map { grid-template-columns: 1fr; } }
+.imp-map select { font-size: .92rem; }
+.check-item { cursor: pointer; align-items: flex-start; }
+.check-item input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--brand); flex: none; }
+.chg { font-size: .92rem; margin-top: 3px; overflow-wrap: anywhere; }
+.chg em { color: var(--faint); font-style: normal; }
+.imp-danger .list { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }
+.imp-danger .check-item input { accent-color: var(--bad); }
+.tile.warn .v { color: var(--warn); }
+.center-card { align-items: center; text-align: center; padding: 34px 20px; gap: 8px; }
+.spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--brand); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.imp-sel { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 6px 4px 0; }
+.imp-sel span { margin-right: auto; }

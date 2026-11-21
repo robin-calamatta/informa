@@ -78,6 +78,18 @@ export function supabaseBackend() {
       return { _v: row.updated_at };
     },
     deleteCustomer: async (orgId, id) => must(await sb.from("customers").delete().eq("org_id", orgId).eq("id", id)),
+    /** Adds many new customers at once (imports), 200 per request. Returns each one's version. */
+    importCustomers: async (orgId, list, onProgress) => {
+      const out = [];
+      for (let i = 0; i < list.length; i += 200) {
+        const now = new Date().toISOString();
+        const rows = list.slice(i, i + 200).map(({ id, _v, ...data }) => ({ org_id: orgId, id, data, updated_at: now }));
+        out.push(...must(await sb.from("customers").insert(rows).select("id, updated_at")));
+        if (onProgress) onProgress(Math.min(list.length, i + 200), list.length);
+      }
+      return Object.fromEntries(out.map((r) => [r.id, r.updated_at]));
+    },
+    deleteCustomers: async (orgId, ids) => { for (let i = 0; i < ids.length; i += 200) must(await sb.from("customers").delete().eq("org_id", orgId).in("id", ids.slice(i, i + 200))); },
     log: async (orgId, customerId) => must(await sb.from("notify_log").select("kind, channel, status, detail, created_at").eq("org_id", orgId).eq("customer_id", customerId).order("created_at", { ascending: false }).limit(20)),
 
     team: async (orgId) => must(await sb.rpc("org_team", { p_org: orgId })),
@@ -185,6 +197,8 @@ export function demoBackend() {
     customers: async (orgId) => { await sleep(); return clone(data[orgId] || []); },
     saveCustomer: async (orgId, c) => { const list = data[orgId]; const i = list.findIndex((x) => x.id === c.id); const v = new Date().toISOString(); const row = { ...clone(c), _v: v }; if (i >= 0) list[i] = row; else list.push(row); return { _v: v }; },
     deleteCustomer: async (orgId, id) => { data[orgId] = data[orgId].filter((c) => c.id !== id); },
+    importCustomers: async (orgId, list, onProgress) => { const v = new Date().toISOString(); for (const c of list) data[orgId].push({ ...clone(c), _v: v }); if (onProgress) onProgress(list.length, list.length); return Object.fromEntries(list.map((c) => [c.id, v])); },
+    deleteCustomers: async (orgId, ids) => { const set = new Set(ids); data[orgId] = data[orgId].filter((c) => !set.has(c.id)); },
     log: async () => [{ kind: "maint", channel: "email", status: "sent", detail: "Time for your tune-up", created_at: new Date(Date.now() - 86400000 * 30).toISOString() }],
     team: async (orgId) => clone(team[orgId] || []),
     addMember: async (orgId, email, role) => { team[orgId].push({ user_id: null, email, full_name: "", role, pending: true, token: rid() }); return { status: "invited", token: "demo" }; },

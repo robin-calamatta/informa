@@ -6,7 +6,7 @@
     "setup": "node scripts/setup.mjs",
     "deploy": "node scripts/setup.mjs --deploy-only",
     "dev": "node scripts/dev.mjs",
-    "test": "node tests/schema.test.mjs && node tests/reminders.test.mjs && node tests/smtp.test.mjs && node tests/calendar.test.mjs && node tests/stripe.test.mjs && node tests/billing.test.mjs",
+    "test": "node tests/schema.test.mjs && node tests/reminders.test.mjs && node tests/smtp.test.mjs && node tests/calendar.test.mjs && node tests/stripe.test.mjs && node tests/billing.test.mjs && node tests/import.test.mjs",
     "vapid": "node scripts/generate-vapid.mjs"
   },
   "devDependencies": {

@@ -6,6 +6,7 @@ import {
   equipAge, openFollowups, season, draft, DRAFT_LABEL, plansOf, planName, calendarItems, VISIT_LABEL, fmtTime, upcomingVisits, bookedTuneUp,
 } from "./util.js";
 import { supabaseBackend, demoBackend } from "./backend.js";
+import { readFile, detect, planCustomers, planHistory, guessDateOrder, CUSTOMER_FIELDS, HISTORY_FIELDS } from "./importer.js";
 
 const CFG = window.APP_CONFIG || {};
 const PLATFORM = CFG.platformName || "Informa";
@@ -435,7 +436,7 @@ function viewToday() {
   h += pushPrompt();
   const booked = calendarItems(S.customers, t, t).filter((x) => x.kind === "visit");
   if (booked.length) h += `<section class="section"><div class="section-h"><h2>Booked today</h2><a class="btn sm quiet" href="#calendar">Calendar</a></div><div class="list">${booked.map(visitRow).join("")}</div></section>`;
-  if (!S.customers.length) h += `<div class="card welcome"><h2>Add your first customer</h2><p class="muted">Customers, their equipment and service history all live here. Reminders and follow-ups build themselves as you log jobs.</p>${canEdit() ? `<div class="row-btns"><button class="btn primary" data-act="newcust">${icon("plus", 18)} Add customer</button></div>` : ""}</div>`;
+  if (!S.customers.length) h += `<div class="card welcome"><h2>Add your first customer</h2><p class="muted">Customers, their equipment and service history all live here. Reminders and follow-ups build themselves as you log jobs.</p>${canEdit() ? `<div class="row-btns"><button class="btn primary" data-act="newcust">${icon("plus", 18)} Add customer</button>${canAdmin() ? `<a class="btn" href="#settings/import" data-act="imp-start" data-v="customers">Import from QuickBooks</a>` : ""}</div>` : ""}</div>`;
   else h += `<section class="section" data-tour="needs"><div class="section-h"><h2>Needs you</h2></div><div class="list">${now.length ? now.map(itemRow).join("") : `<div class="empty">${icon("check", 28)}<br>Nothing due. Nice work.</div>`}</div></section>`;
   h += seasonCard();
   if (soon.length) h += `<section class="section"><div class="section-h"><h2>Coming up</h2><span class="muted small">Next 30 days</span></div><div class="list">${soon.map(itemRow).join("")}</div></section>`;
@@ -472,7 +473,7 @@ function viewCustomers() {
   <div class="chips">${fl.map(([k, l]) => `<button data-act="filter" data-f="${k}" aria-pressed="${S.filter === k}">${esc(l)}</button>`).join("")}</div>
   <div class="list">${list.map((c) => { const md = maintDue(c), n = openFollowups(c).length;
     return `<div class="item" data-act="open" data-id="${c.id}"><span class="avatar">${esc(initials(c.name))}</span><div class="body"><div class="title">${esc(c.name)} ${c.example ? '<span class="chip example">Example</span>' : ""}</div><div class="sub">${esc([c.address, c.phone].filter(Boolean).join(" · ") || "No contact details")}</div></div>
-    <div class="end">${n ? `<span class="chip warn">${n} to-do</span>` : md && diff(today(), md.date) <= 30 ? dueChip(md.date) : ""}${icon("chevron", 18)}</div></div>`; }).join("") || `<div class="empty">${S.customers.length ? "No customers match." : "No customers yet."}</div>`}</div>`;
+    <div class="end">${n ? `<span class="chip warn">${n} to-do</span>` : md && diff(today(), md.date) <= 30 ? dueChip(md.date) : ""}${icon("chevron", 18)}</div></div>`; }).join("") || `<div class="empty">${S.customers.length ? "No customers match." : `No customers yet.${canAdmin() ? ` <a href="#settings/import" data-act="imp-start" data-v="customers">Import them from QuickBooks or a spreadsheet</a>.` : ""}`}</div>`}</div>`;
 }
 
 function viewCustomer(c) {
@@ -642,6 +643,7 @@ function viewSettings() {
   if (r === "settings/account") return viewAccount();
   if (r === "settings/plans") return viewPlans();
   if (r === "settings/data") return viewData();
+  if (r === "settings/import") return viewImport();
   if (r === "settings/billing") return viewBilling();
   const roleName = ROLE_NAME[S.role] || "";
   return `<div class="page-h"><h1>Settings</h1></div>
@@ -650,7 +652,7 @@ function viewSettings() {
     ${canAdmin() ? settingsRow("settings/plans", "wrench", "Maintenance plans", `${plans().length} plan${plans().length === 1 ? "" : "s"}`) : ""}
     ${settingsRow("settings/team", "team", "Team", canAdmin() ? "Add technicians and office staff" : "See who's on the team")}
     ${settingsRow("settings/reminders", "bell", "Reminders & notifications", S.pushOn ? "Notifications on for this phone" : "Morning summary, automatic messages")}
-    ${settingsRow("settings/data", "download", "Export & backup", "Spreadsheet or full backup")}
+    ${settingsRow("settings/data", "download", "Import & export", canAdmin() ? "Import from QuickBooks, spreadsheets, backup" : "Spreadsheet or full backup")}
     ${canAdmin() ? settingsRow("settings/billing", "card", "Billing", billingSummary()) : ""}
   </div></section>
   <section class="section"><div class="section-h"><h2>Help</h2></div><div class="list">
@@ -764,12 +766,201 @@ function viewAccount() {
   <button class="btn block danger" data-act="signout">${icon("logout", 18)} Sign out</button>`;
 }
 function viewData() {
-  return `${backTo("settings", "Settings")}<div class="page-h"><h1>Export & backup</h1></div>
+  return `${backTo("settings", "Settings")}<div class="page-h"><h1>Import & export</h1></div>
+  ${canAdmin() ? `<section class="section"><div class="section-h"><h2>Import</h2></div><div class="list">
+  <a class="item link" href="#settings/import" data-act="imp-start" data-v="customers"><span class="row-ic">${icon("users", 20)}</span><div class="body"><div class="title">Import customers</div><div class="sub">From QuickBooks Online, QuickBooks Desktop or a spreadsheet</div></div>${icon("chevron", 18)}</a>
+  <a class="item link" href="#settings/import" data-act="imp-start" data-v="history"><span class="row-ic">${icon("wrench", 20)}</span><div class="body"><div class="title">Import past invoices</div><div class="sub">Turns them into service history</div></div>${icon("chevron", 18)}</a></div></section>` : ""}
+  <section class="section"><div class="section-h"><h2>Export</h2></div>
   <div class="list">
   <button class="item link" data-act="exp-cust"><span class="row-ic">${icon("download", 20)}</span><div class="body"><div class="title">Customers spreadsheet</div><div class="sub">Opens in Excel or Google Sheets</div></div></button>
   <button class="item link" data-act="exp-visits"><span class="row-ic">${icon("download", 20)}</span><div class="body"><div class="title">Service history spreadsheet</div><div class="sub">Every job, date and amount</div></div></button>
-  <button class="item link" data-act="exp-json"><span class="row-ic">${icon("download", 20)}</span><div class="body"><div class="title">Full backup</div><div class="sub">Everything, in one file</div></div></button></div>
+  <button class="item link" data-act="exp-json"><span class="row-ic">${icon("download", 20)}</span><div class="body"><div class="title">Full backup</div><div class="sub">Everything, in one file</div></div></button></div></section>
 `;
+}
+
+/* ---------------------------------------------------------------- Import (QuickBooks or any spreadsheet) */
+const IMP_SHOWN = { customers: ["name", "phone", "email", "address", "notes"], history: ["date", "customer", "num", "memo", "amount", "type"] };
+function impFields() { return S.imp.kind === "history" ? HISTORY_FIELDS : CUSTOMER_FIELDS; }
+/** Re-works the plan whenever the file, a column choice or an option changes. */
+function impPlan() {
+  const I = S.imp;
+  I.off = { chg: new Set(), jchg: new Set() }; I.on = { del: new Set(), jdel: new Set() }; I.more = {};   // choices reset when the plan changes
+  if (I.kind === "history") I.plan = planHistory(I.rows, I.headerRow, I.map, S.customers, { dateOrder: I.dateOrder });
+  else I.plan = planCustomers(I.rows, I.headerRow, I.map, S.customers);
+}
+async function impLoad(file) {
+  const kind = S.impKind || "customers";
+  try {
+    const rows = await readFile(file);
+    if (!rows.length) throw new Error("That file is empty.");
+    const fields = kind === "history" ? HISTORY_FIELDS : CUSTOMER_FIELDS;
+    const d = detect(rows, fields);
+    if (!Object.keys(d.map).length) throw new Error("We couldn't find column headings like Name, Phone or Email in that file. Check it's the right export, or add a heading row.");
+    S.imp = { kind, file: file.name, rows, headerRow: d.headerRow, headers: d.headers, map: d.map, stage: "preview", createMissing: true, showAll: false };
+    if (kind === "history") S.imp.dateOrder = guessDateOrder(rows.slice(d.headerRow + 1).map((r) => r[d.map.date]));
+    if (kind === "history" && d.map.date === undefined) toast("Pick which column has the date.");
+    impPlan(); render(); window.scrollTo(0, 0);
+  } catch (e) { toast(e.message || "Couldn't read that file."); }
+}
+function viewImport() {
+  const head = `${backTo("settings/data", "Import & export")}<div class="page-h"><h1>Import</h1><div class="muted">From QuickBooks or any spreadsheet</div></div>`;
+  if (!canAdmin()) return head + `<div class="list"><div class="empty">Only company admins can import.</div></div>`;
+  if (!writable()) return head + `<div class="list"><div class="empty">${esc(S.org.name)} is read-only right now, so importing is paused.</div></div>`;
+  const I = S.imp;
+  if (I && I.stage === "running") return head + `<section class="card center-card"><div class="spinner"></div><h3>Importing…</h3><div class="muted">${esc(I.progress || "")}</div><div class="small muted">Keep this screen open.</div></section>`;
+  if (I && I.stage === "done") return head + viewImportDone();
+  if (I && I.stage === "preview") return head + viewImportPreview();
+  const kind = S.impKind || "customers";
+  const qboSteps = kind === "history"
+    ? ["Go to <strong>Reports</strong> and open <strong>Sales by Customer Detail</strong> (or <strong>Transaction List by Customer</strong>).", "Set the <strong>Report period</strong> to <strong>All Dates</strong>, then <strong>Run report</strong>.", "Click the <strong>Export</strong> icon and choose <strong>Export to Excel</strong>."]
+    : ["Go to <strong>Sales → Customers</strong> (or <strong>Customer Hub → Customers</strong>).", "Click the <strong>Export to Excel</strong> icon above the list, next to Print.", "Or, for more columns, go to <strong>Reports → Customer Contact List</strong> and click <strong>Export → Export to Excel</strong>."];
+  const qbdSteps = kind === "history"
+    ? ["Go to <strong>Reports → Sales → Sales by Customer Detail</strong>.", "Set <strong>Dates</strong> to <strong>All</strong>.", "Click <strong>Excel → Create New Worksheet</strong>, choose <strong>Create a comma separated values (.csv) file</strong>, and save it."]
+    : ["Go to <strong>Customers → Customer Center</strong>.", "Click <strong>Excel → Export Customer List</strong>.", "Choose <strong>Create a comma separated values (.csv) file</strong> and save it."];
+  const steps = (list) => `<ol class="install-steps">${list.map((t) => `<li>${t}</li>`).join("")}</ol>`;
+  return head + `
+  <div class="segmented"><a href="#" data-act="imp-kind" data-v="customers" aria-current="${kind === "customers"}">Customers</a><a href="#" data-act="imp-kind" data-v="history" aria-current="${kind === "history"}">Past invoices</a></div>
+  <p class="muted pad">${kind === "history" ? "Turns past invoices into service history, so Insights, tune-up dates and replacement leads work straight away. Import your customers first." : "Adds your customer list. Anyone already in " + esc(PLATFORM) + " (same email, phone or name) is matched, not duplicated."}</p>
+  <section class="card"><h3>From QuickBooks Online</h3>${steps(qboSteps)}</section>
+  <section class="card"><h3>From QuickBooks Desktop</h3>${steps(qbdSteps)}</section>
+  <section class="card"><h3>From anything else</h3><p class="muted">Any .csv or .xlsx file with a heading row works, from Excel, Google Sheets, Jobber or Housecall Pro. ${kind === "history" ? "Columns like Date, Customer, Invoice number, Description and Amount." : "Columns like Name, Phone, Email and Address."} You can match the columns yourself on the next screen.</p></section>
+  <label class="btn primary block file-btn">${icon("download", 18)} Choose a file (.xlsx or .csv)<input type="file" id="imp-file" accept=".csv,.xlsx,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden"></label>
+  <div class="small muted pad">The file is read on this device. Nothing is saved until you check the preview and tap Import.</div>`;
+}
+function impColumnPicker() {
+  const I = S.imp, fields = impFields(), shown = IMP_SHOWN[I.kind];
+  const keys = Object.keys(fields).filter((k) => I.showAll || shown.includes(k) || I.map[k] !== undefined);
+  const sample = (j) => { for (let r = I.headerRow + 1; r < Math.min(I.rows.length, I.headerRow + 30); r++) { const v = String((I.rows[r] || [])[j] ?? "").trim(); if (v) return v.length > 28 ? v.slice(0, 27) + "…" : v; } return ""; };
+  const opts = (k) => `<option value="">Not used</option>${I.headers.map((h, j) => `<option value="${j}" ${I.map[k] === j ? "selected" : ""}>${esc(h || `Column ${j + 1}`)}${sample(j) ? ` (e.g. ${esc(sample(j))})` : ""}</option>`).join("")}`;
+  return `<section class="card"><div class="setting"><div class="body"><h3>Columns</h3><div class="small muted">We matched these automatically. Change any that look wrong.</div></div></div>
+    <div class="imp-map">${keys.map((k) => `<label class="field"><span>${esc(fields[k].label)}</span><select data-imp-col="${k}">${opts(k)}</select></label>`).join("")}</div>
+    ${I.kind === "history" && I.map.customer === undefined ? `<div class="small muted">No customer column: each customer is taken from the name line above their invoices, the way QuickBooks lays out this report.</div>` : ""}
+    ${I.map.addressLines ? `<div class="small muted">Address: combining ${I.map.addressLines.map((j) => esc(I.headers[j])).join(", ")}</div>` : ""}
+    ${I.showAll ? "" : `<button class="btn sm quiet" data-act="imp-showall">Show more fields</button>`}</section>`;
+}
+const FIELD_LABEL = { name: "Name", phone: "Phone", email: "Email", address: "Address", notes: "Notes", date: "Date", amount: "Amount", summary: "Description" };
+function changeLines(fields, c$) {
+  const show = (k, v) => (v === "" || v == null ? "<em>blank</em>" : k === "amount" ? money(v, c$) : k === "date" ? esc(fmt(v)) : esc(String(v).length > 60 ? String(v).slice(0, 59) + "…" : v));
+  return Object.entries(fields).map(([k, f]) => k === "notes"
+    ? `<div class="chg"><span class="muted">Notes:</span> add “${esc(f.added.length > 60 ? f.added.slice(0, 59) + "…" : f.added)}”</div>`
+    : `<div class="chg"><span class="muted">${FIELD_LABEL[k]}:</span> ${show(k, f.from)} → <strong>${show(k, f.to)}</strong></div>`).join("");
+}
+/** A list of ticked/unticked rows for changes or deletions. */
+function impChecklist(kind, items, checked, render1, opts = {}) {
+  if (!items.length) return "";
+  const n = items.filter((_, i) => checked(i)).length;
+  return `<section class="section ${opts.danger ? "imp-danger" : ""}"><div class="section-h"><h2>${opts.title}</h2></div>
+    ${opts.note ? `<div class="small muted pad">${opts.note}</div>` : ""}
+    <div class="list">${items.slice(0, S.imp.more && S.imp.more[kind] ? items.length : 25).map((x, i) => `<label class="item check-item"><input type="checkbox" data-imp-pick="${kind}" data-i="${i}" ${checked(i) ? "checked" : ""}><div class="body">${render1(x)}</div></label>`).join("")}</div>
+    ${items.length > 25 && !(S.imp.more && S.imp.more[kind]) ? `<button class="btn sm quiet" data-act="imp-more" data-k="${kind}">Show all ${items.length}</button>` : ""}
+    <div class="imp-sel small muted"><span>${n} of ${items.length} selected</span><button class="btn sm quiet" data-act="imp-all" data-k="${kind}" data-v="1">Select all</button><button class="btn sm quiet" data-act="imp-all" data-k="${kind}" data-v="">Select none</button></div></section>`;
+}
+function viewImportPreview() {
+  const I = S.imp, P = I.plan, c$ = settings().currency;
+  I.off = I.off || { chg: new Set(), jchg: new Set() }; I.on = I.on || { del: new Set(), jdel: new Set() };
+  const top = `<section class="card"><div class="setting"><span class="row-ic">${icon("doc", 20)}</span><div class="body"><strong>${esc(I.file)}</strong><div class="small muted">${I.rows.length - I.headerRow - 1} rows · ${I.kind === "history" ? "past invoices" : "customers"}</div></div><button class="btn sm" data-act="imp-reset">Change file</button></div></section>`;
+  if (I.kind === "history") {
+    const newJobs = P.matched.length + (I.createMissing ? P.unmatched.reduce((a, u) => a + u.jobs.length, 0) : 0);
+    const total = [...P.matched, ...(I.createMissing ? P.unmatched.flatMap((u) => u.jobs) : [])].reduce((a, j) => a + j.amount, 0);
+    const nChg = P.changed.length - I.off.jchg.size, nDel = I.on.jdel.size;
+    const label = [newJobs ? `add ${newJobs} job${newJobs === 1 ? "" : "s"}` : "", nChg ? `update ${nChg}` : "", nDel ? `delete ${nDel}` : ""].filter(Boolean).join(", ");
+    return top + impColumnPicker() + `
+    <section class="card"><label class="field"><span>Dates in this file are written</span><select id="imp-dates"><option value="mdy" ${I.dateOrder === "mdy" ? "selected" : ""}>Month first (03/14/2026)</option><option value="dmy" ${I.dateOrder === "dmy" ? "selected" : ""}>Day first (14/03/2026)</option></select></label></section>
+    <div class="tiles"><div class="tile"><div class="v">${newJobs}</div><div class="l">new jobs (${money(total, c$)})</div></div><div class="tile"><div class="v">${P.changed.length}</div><div class="l">changed since last import</div></div><div class="tile"><div class="v">${P.already}</div><div class="l">already up to date</div></div><div class="tile ${P.missing.length ? "warn" : ""}"><div class="v">${P.missing.length}</div><div class="l">no longer in the file</div></div></div>
+    ${P.unmatched.length ? `<section class="card"><strong>${P.unmatched.length} customer${P.unmatched.length === 1 ? "" : "s"} in this file ${P.unmatched.length === 1 ? "isn't" : "aren't"} in ${esc(PLATFORM)} yet</strong><div class="small muted wrap">${P.unmatched.slice(0, 6).map((u) => esc(u.name)).join(", ")}${P.unmatched.length > 6 ? ` and ${P.unmatched.length - 6} more` : ""}</div>
+      <label class="check"><input type="checkbox" id="imp-create" ${I.createMissing ? "checked" : ""}><span>Add them as new customers (name only) with their jobs</span></label></section>` : ""}
+    ${P.skippedTypes || P.badDates ? `<div class="small muted pad">${[P.skippedTypes ? `${P.skippedTypes} payments, credits and other non-sales lines skipped` : "", P.badDates ? `${P.badDates} lines skipped because the date couldn't be read${I.dateOrder === "mdy" ? " (try Day first above)" : ""}` : ""].filter(Boolean).join(" · ")}.</div>` : ""}
+    ${impChecklist("jchg", P.changed, (i) => !I.off.jchg.has(i), (x) => `<div class="title">${esc(x.customer)}${x.num ? ` · invoice ${esc(x.num)}` : ""}</div>${changeLines(x.fields, c$)}`, { title: "Changed since the last import", note: "Ticked changes are applied. Untick any you want to keep as they are in the app." })}
+    ${impChecklist("jdel", P.missing, (i) => I.on.jdel.has(i), (x) => `<div class="title">${esc(x.customer)}</div><div class="sub">${esc(fmt(x.date))} · ${esc(x.summary || "Job")} · ${money(x.amount, c$)}</div>`, { title: "No longer in the file", danger: true, note: `These jobs came from an earlier import, are dated ${esc(fmt(P.from))} to ${esc(fmt(P.to))} (the dates this file covers), and aren't in this file. <strong>Nothing is deleted unless you tick it.</strong> Jobs logged in the app are never listed.` })}
+    ${newJobs ? `<section class="section"><div class="section-h"><h2>New jobs</h2></div><div class="list">${[...P.matched, ...(I.createMissing ? P.unmatched.flatMap((u) => u.jobs) : [])].slice(-6).reverse().map((j) => `<div class="item"><div class="body"><div class="title">${esc(j.customer)}</div><div class="sub">${esc(fmt(j.date))} · ${esc(j.type)} · ${esc(j.summary)}</div></div><div class="end num">${money(j.amount, c$)}</div></div>`).join("")}</div></section>` : ""}
+    <button class="btn primary block" data-act="imp-run" ${label ? "" : "disabled"}>${label ? label[0].toUpperCase() + label.slice(1) : "Everything is already up to date"}</button>`;
+  }
+  const nChg = P.changes.length - I.off.chg.size, nDel = I.on.del.size;
+  const label = [P.add.length ? `add ${P.add.length} customer${P.add.length === 1 ? "" : "s"}` : "", nChg ? `update ${nChg}` : "", nDel ? `delete ${nDel}` : ""].filter(Boolean).join(", ");
+  return top + impColumnPicker() + `
+  <div class="tiles"><div class="tile"><div class="v">${P.add.length}</div><div class="l">new customers</div></div><div class="tile"><div class="v">${P.changes.length}</div><div class="l">already here, with changes</div></div><div class="tile"><div class="v">${P.same.length}</div><div class="l">already here, no changes</div></div><div class="tile ${P.missing.length ? "warn" : ""}"><div class="v">${P.missing.length}</div><div class="l">no longer in the file</div></div></div>
+  ${P.skipped ? `<div class="small muted pad">${P.skipped} row${P.skipped === 1 ? "" : "s"} with no name skipped.</div>` : ""}
+  ${impChecklist("chg", P.changes, (i) => !I.off.chg.has(i), (x) => `<div class="title">${esc(x.name)}</div>${changeLines(x.fields, c$)}`, { title: "Already here, with changes", note: `These customers are already in ${esc(PLATFORM)}. Ticked ones get the new details from the file. Blank cells never erase anything, and notes are added to, not replaced.` })}
+  ${impChecklist("del", P.missing, (i) => I.on.del.has(i), (x) => `<div class="title">${esc(x.name)}</div><div class="sub">${esc(x.phone || "No phone")}${x.jobs ? ` · ${x.jobs} job${x.jobs === 1 ? "" : "s"} in their history` : ""}</div>`, { title: "No longer in the file", danger: true, note: `These customers came from an earlier import but aren't in this file. Maybe they were deleted in QuickBooks, or this file is only part of your list. <strong>Nothing is deleted unless you tick it.</strong> Customers added in the app are never listed.` })}
+  ${P.add.length ? `<section class="section"><div class="section-h"><h2>New customers</h2><span class="muted small">${P.add.length > 5 ? `first 5 of ${P.add.length}` : ""}</span></div><div class="list">${P.add.slice(0, 5).map((c) => `<div class="item"><span class="avatar">${esc(initials(c.name))}</span><div class="body"><div class="title">${esc(c.name)}</div><div class="sub">${esc([c.phone, c.email].filter(Boolean).join(" · ") || "No phone or email")}</div>${c.address ? `<div class="sub wrap">${esc(c.address)}</div>` : ""}</div></div>`).join("")}</div></section>` : ""}
+  <button class="btn primary block" data-act="imp-run" ${label ? "" : "disabled"}>${label ? label[0].toUpperCase() + label.slice(1) : "Everything is already up to date"}</button>`;
+}
+function viewImportDone() {
+  const R = S.imp.result;
+  return `<section class="card highlight"><div class="small">Import finished</div><h2 class="big-date">${R.headline}</h2><div class="small" style="opacity:.9">${R.detail}</div></section>
+  ${R.due ? `<div class="banner">${icon("calendar", 20)}<div class="body"><strong>${R.due} customer${R.due === 1 ? " is" : "s are"} now due for a tune-up</strong><div class="small">Based on their last tune-up. They're on Today, and you can turn on Automatic reminders for the ones who agree.</div></div></div>` : ""}
+  <div class="row-btns"><a class="btn primary" href="#customers">See customers</a><button class="btn" data-act="imp-again">Import another file</button></div>
+  ${S.impUndo ? `<section class="card"><div class="setting"><div class="body"><strong>Made a mistake?</strong><div class="small muted">Undo puts everything back the way it was before this import: added customers and jobs are removed, changes are reversed, and deleted ones come back.</div></div><button class="btn sm danger" data-act="imp-undo">Undo import</button></div></section>` : ""}`;
+}
+/** Saves many customers at once: stores them locally, queues them to sync, then redraws once. */
+function saveMany(list) {
+  for (const c of list) { const i = S.customers.findIndex((x) => x.id === c.id); if (i >= 0) S.customers[i] = c; else S.customers.push(c); S.outbox[c.id] = { op: "put", c: clone(c) }; }
+  saveOutbox(); saveCache(); flush();
+}
+const newCustomer = (fields, batch) => ({ id: "c_" + rid(), source: "", access: "", ...fields, createdAt: today(), imported: batch, equipment: [], visits: [], followups: [], plan: { active: false } });
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+async function impRun() {
+  const I = S.imp, P = I.plan, batch = "imp_" + rid();
+  if (!DEMO && !navigator.onLine) { toast("Connect to the internet to import."); return; }
+  const undo = { batch, created: [], before: [], deleted: [] };
+  const touched = new Map();   // id -> working copy, so each customer is saved once
+  const work = (id) => { if (!touched.has(id)) { const c = byId(id); if (!c) return null; undo.before.push(clone(c)); touched.set(id, clone(c)); } return touched.get(id); };
+  const setProgress = (t) => { I.progress = t; const el = $(".center-card .muted"); if (el) el.textContent = t; };
+  I.stage = "running"; render();
+  try {
+    let created = [], delIds = [], parts = [];
+    if (I.kind === "history") {
+      const asVisit = (j) => ({ id: rid(), date: j.date, type: j.type, summary: j.summary, notes: j.notes, amount: j.amount, ref: j.ref, batch });
+      if (I.createMissing && P.unmatched.length) created = P.unmatched.map((u) => ({ ...newCustomer({ name: u.name, phone: "", email: "", address: "", notes: "", importKey: "sheet:" + u.name.toLowerCase().replace(/[^a-z0-9#]+/g, " ").trim() }, batch), visits: u.jobs.map(asVisit) }));
+      for (const j of P.matched) { const c = work(j.customerId); if (c) c.visits = [...(c.visits || []), asVisit(j)]; }
+      let nChg = 0, nDel = 0;
+      P.changed.forEach((x, i) => { if (I.off.jchg.has(i)) return; const c = work(x.customerId); const v = c && (c.visits || []).find((y) => y.id === x.visitId); if (v) { for (const [k, f] of Object.entries(x.fields)) v[k] = f.to; nChg++; } });
+      P.missing.forEach((x, i) => { if (!I.on.jdel.has(i)) return; const c = work(x.customerId); if (c) { c.visits = (c.visits || []).filter((y) => y.id !== x.visitId); nDel++; } });
+      const added = P.matched.length + created.reduce((a, c) => a + c.visits.length, 0);
+      parts = [added && `${plural(added, "job")} added`, nChg && `${nChg} updated`, nDel && `${nDel} deleted`].filter(Boolean);
+      I.result = { headline: parts.join(", ") || "Nothing changed", detail: `${created.length ? `${plural(created.length, "new customer")} added. ` : ""}Insights, tune-up dates and replacement leads now include these jobs.` };
+    } else {
+      created = P.add.map((c) => newCustomer(c, batch));
+      let nChg = 0;
+      P.changes.forEach((x, i) => {
+        const c = work(x.id); if (!c) return;
+        c.importKey = x.importKey;                     // remember them for next time either way
+        if (I.off.chg.has(i)) return;
+        for (const [k, f] of Object.entries(x.fields)) c[k] = f.to;
+        nChg++;
+      });
+      for (const x of P.same) if (x.relink) { const c = work(x.id); if (c) c.importKey = x.importKey; }
+      delIds = P.missing.filter((_, i) => I.on.del.has(i)).map((x) => x.id);
+      parts = [created.length && `${plural(created.length, "customer")} added`, nChg && `${nChg} updated`, delIds.length && `${delIds.length} deleted`].filter(Boolean);
+      I.result = { headline: parts.join(", ") || "Nothing changed", detail: `${P.same.length ? `${plural(P.same.length, "customer")} already matched exactly. ` : ""}${P.changes.length - nChg > 0 ? `${P.changes.length - nChg} change${P.changes.length - nChg === 1 ? " was" : "s were"} skipped, as you chose. ` : ""}${P.missing.length - delIds.length > 0 ? `${P.missing.length - delIds.length} customer${P.missing.length - delIds.length === 1 ? "" : "s"} not in the file ${P.missing.length - delIds.length === 1 ? "was" : "were"} kept. ` : ""}${created.length ? "Next: import past invoices to bring in their service history." : ""}` };
+    }
+    if (created.length) { setProgress(`Adding ${plural(created.length, "customer")}…`); const vs = await S.be.importCustomers(S.org.id, created, (d, t) => setProgress(`Adding customers: ${d} of ${t}`)); created.forEach((c) => (c._v = vs[c.id])); S.customers.push(...created); }
+    if (delIds.length) {
+      setProgress(`Deleting ${plural(delIds.length, "customer")}…`);
+      undo.deleted = delIds.map((id) => clone(byId(id))).filter(Boolean);
+      await S.be.deleteCustomers(S.org.id, delIds);
+      const gone = new Set(delIds); S.customers = S.customers.filter((c) => !gone.has(c.id)); delIds.forEach((id) => { touched.delete(id); delete S.outbox[id]; });
+      undo.before = undo.before.filter((c) => !gone.has(c.id));
+    }
+    saveMany([...touched.values()]);
+    undo.created = created.map((c) => c.id);
+    I.result.due = I.kind === "history" ? S.customers.filter((c) => { const d = maintDue(c); return d && d.date <= addDays(today(), 30) && (c.visits || []).some((v) => v.batch === batch); }).length : 0;
+    S.impUndo = undo; I.stage = "done"; render(true);
+  } catch (e) { I.stage = "preview"; render(true); toast(e.message || "The import didn't finish. Nothing was lost; try again."); }
+}
+async function impUndo() {
+  const U = S.impUndo; if (!U) return;
+  await busy(async () => {
+    if (U.created.length) { await S.be.deleteCustomers(S.org.id, U.created); const gone = new Set(U.created); S.customers = S.customers.filter((c) => !gone.has(c.id)); U.created.forEach((id) => delete S.outbox[id]); }
+    if (U.deleted.length) {
+      const back = U.deleted.map(({ _v, ...c }) => c);
+      const vs = await S.be.importCustomers(S.org.id, back);
+      back.forEach((c) => (c._v = vs[c.id])); S.customers.push(...back);
+    }
+    // put changed customers back as they were, keeping the latest version stamp so the save isn't refused
+    saveMany(U.before.map((prev) => { const cur = byId(prev.id); return cur ? { ...prev, _v: cur._v } : null; }).filter(Boolean));
+    S.impUndo = null; S.imp = null; toast("Import undone"); render();
+  });
 }
 
 /* ---------------------------------------------------------------- Billing (each company) */
@@ -1139,7 +1330,7 @@ function gettingStarted() {
   if (!S.org || LS.get("inf_gs_hidden_" + S.org.id)) return "";
   const any = (f) => S.customers.some(f);
   const items = [
-    ["Add your first customer", S.customers.length > 0, "newcust", ""],
+    ["Add or import your customers", S.customers.length > 0, canAdmin() ? "" : "newcust", canAdmin() ? "#settings/import" : ""],
     ["Add a piece of equipment", any((c) => (c.equipment || []).length), S.customers[0] ? `open:${S.customers[0].id}` : "newcust", ""],
     ["Log a job", any((c) => (c.visits || []).length), S.customers[0] ? `open:${S.customers[0].id}` : "newcust", ""],
     ["Book a visit", any((c) => (c.appointments || []).length), "", "#calendar"],
@@ -1202,7 +1393,7 @@ function viewInsights() {
   const monthLabel = (m) => new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, 1).toLocaleDateString(undefined, { month: "short" });
   const recurring = D.members.reduce((a, c) => a + (Number(c.plan.price) || 0), 0);
   const L = leads();
-  const consented = S.customers.filter((c) => c.autoNotify).length;
+  const consented = S.customers.filter((c) => c.autoNotify && c.autoNotify.on).length;
   const dueSoon = S.customers.filter((c) => { const d = maintDue(c); return d && diff(t0, d.date) <= 30; }).length;
   const hero = D.autoMsgs || D.booked
     ? `<section class="card highlight"><div class="small">${esc(PLATFORM)} worked for you this year</div>
@@ -1472,6 +1663,18 @@ document.addEventListener("click", async (ev) => {
     case "switch-interval": { const iv = el.dataset.interval; openSheet({ type: "confirm", title: `Switch to ${iv === "year" ? "yearly" : "monthly"}?`, text: iv === "year" ? "You'll be charged the yearly price now, minus credit for the unused part of this month." : "You'll switch to monthly billing, with credit for the unused part of your year applied to future invoices.", yes: "Switch", run: () => busy(async () => { await S.be.switchInterval(S.org.id, iv); toast("Plan switched"); await loadBilling(); }) }); break; }
     case "accept-terms": { if (!$("#t-agree").checked) { toast("Tick the box to agree first."); break; } busy(async () => { await S.be.acceptTerms(CFG.termsVersion); S.me.termsVersion = CFG.termsVersion; LS.set("inf_me", S.me); await afterSignIn(); }); break; }
     case "tour": startTour(); break;
+    case "imp-start": S.impKind = el.dataset.v; if (!S.imp || S.imp.stage !== "running") S.imp = null; break;
+    case "imp-kind": ev.preventDefault(); S.impKind = el.dataset.v; render(); break;
+    case "imp-reset": case "imp-again": S.imp = null; render(); window.scrollTo(0, 0); break;
+    case "imp-showall": S.imp.showAll = true; render(); break;
+    case "imp-more": S.imp.more[el.dataset.k] = true; render(true); break;
+    case "imp-all": { const k = el.dataset.k, all = !!el.dataset.v, P = S.imp.plan, n = (k === "chg" ? P.changes : k === "jchg" ? P.changed : k === "del" ? P.missing : P.missing).length;
+      if (k === "chg" || k === "jchg") S.imp.off[k] = all ? new Set() : new Set([...Array(n).keys()]); else S.imp.on[k] = all ? new Set([...Array(n).keys()]) : new Set();
+      render(true); break; }
+    case "imp-run": { const I = S.imp, nDel = I.kind === "history" ? I.on.jdel.size : I.on.del.size;
+      if (nDel) openSheet({ type: "confirm", title: `Delete ${nDel} ${I.kind === "history" ? (nDel === 1 ? "job" : "jobs") : (nDel === 1 ? "customer" : "customers")}?`, text: I.kind === "history" ? "The ticked jobs are removed from service history. You can undo the whole import afterwards." : "The ticked customers are deleted along with their equipment, jobs and to-dos. You can undo the whole import afterwards.", yes: "Delete and import", run: impRun });
+      else impRun(); break; }
+    case "imp-undo": openSheet({ type: "confirm", title: "Undo this import?", text: "Removes the customers and jobs it added and puts back details it filled in. Changes you've made to those customers since will be lost.", yes: "Undo import", run: impUndo }); break;
     case "install": openSheet({ type: "install", noFocus: true }); break;
     case "install-now": { const fromTour = !!S.tour; const ok = await installNow(); if (ok) { closeSheet(); if (fromTour) tourStep(S.tour.i + 1, 1); } break; }
     case "tour-skip": { const steps = tourSteps(), ch = steps[S.tour.i].ch; let j = S.tour.i; while (steps[j] && steps[j].ch === ch) j++; tourStep(j, 1); break; }
@@ -1601,6 +1804,16 @@ document.addEventListener("click", async (ev) => {
 
 document.addEventListener("change", async (ev) => {
   const t = ev.target;
+  if (t.id === "imp-file" && t.files && t.files[0]) { impLoad(t.files[0]); t.value = ""; return; }
+  if (t.dataset.impCol) { const k = t.dataset.impCol; if (t.value === "") delete S.imp.map[k]; else { for (const x of Object.keys(S.imp.map)) if (S.imp.map[x] === Number(t.value)) delete S.imp.map[x]; S.imp.map[k] = Number(t.value); } impPlan(); render(true); return; }
+  if (t.id === "imp-dates") { S.imp.dateOrder = t.value; impPlan(); render(true); return; }
+  if (t.id === "imp-create") { S.imp.createMissing = t.checked; render(true); return; }
+  if (t.dataset.impPick) {
+    const k = t.dataset.impPick, i = Number(t.dataset.i), set = k === "chg" || k === "jchg" ? S.imp.off[k] : S.imp.on[k];
+    const tickedMeansIn = !(k === "chg" || k === "jchg");
+    if (t.checked === tickedMeansIn) set.add(i); else set.delete(i);
+    render(true); return;
+  }
   if (t.dataset.act === "auto-toggle" && !canEdit()) { t.checked = !t.checked; toast("You have view-only access."); return; }
   if (t.dataset.act === "auto-toggle") {
     const c = byId(t.dataset.id);
