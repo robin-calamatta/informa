@@ -34,6 +34,25 @@ export function supabaseStore(env, fetchImpl = fetch) {
       const m = await call("GET", `/memberships?org_id=eq.${enc(orgId)}&user_id=eq.${enc(userId)}&select=role`);
       return m.length ? m[0].role : null;
     },
+    // ---- QuickBooks
+    qbConnections: () => call("GET", "/qb_connections?select=*"),
+    qbConnection: async (orgId) => (await call("GET", `/qb_connections?org_id=eq.${enc(orgId)}&select=*`))[0] || null,
+    qbByRealm: (realm) => call("GET", `/qb_connections?realm_id=eq.${enc(realm)}&select=*`),
+    qbSave: (row) => call("POST", "/qb_connections?on_conflict=org_id", row, "resolution=merge-duplicates,return=minimal"),
+    qbUpdate: (orgId, patch) => call("PATCH", `/qb_connections?org_id=eq.${enc(orgId)}`, patch, "return=minimal"),
+    qbDelete: (orgId) => call("DELETE", `/qb_connections?org_id=eq.${enc(orgId)}`),
+    /** Claims the sync for this company unless another one started in the last 10 minutes. */
+    qbLock: async (orgId, now = new Date()) => {
+      const stale = new Date(now.getTime() - 10 * 60000).toISOString();
+      const rows = await call("PATCH", `/qb_connections?org_id=eq.${enc(orgId)}&or=(sync_started_at.is.null,sync_started_at.lt.${enc(stale)})`, { sync_started_at: now.toISOString() }, "return=representation");
+      return rows.length > 0;
+    },
+    upsertCustomers: async (orgId, list) => {
+      for (let i = 0; i < list.length; i += 200) {
+        const now = new Date().toISOString();
+        await call("POST", "/customers?on_conflict=org_id,id", list.slice(i, i + 200).map(({ id, _v, ...data }) => ({ org_id: orgId, id, data, updated_at: now })), "resolution=merge-duplicates,return=minimal");
+      }
+    },
     // ---- billing
     billing: async (orgId) => (await call("GET", `/org_billing?org_id=eq.${enc(orgId)}&select=*`))[0] || null,
     billingByCustomer: async (cus) => (cus ? (await call("GET", `/org_billing?stripe_customer_id=eq.${enc(cus)}&select=*`))[0] || null : null),

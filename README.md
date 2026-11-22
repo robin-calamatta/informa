@@ -128,6 +128,25 @@ Never paste your Stripe key into chat or commit it. Setup keeps it in `.setup.js
 - New users get a short tour the first time they open a company. It can be replayed anytime from **Settings → Help → App tour**. The **Getting started** checklist on Today walks new companies through their first customer, job, booking, notifications, team and email.
 - **Insights** (bottom tab) shows billed revenue, jobs, plan income and members, repeat customers, the reminders Informa sent and the tune-ups they led to, and replacement leads.
 
+## QuickBooks
+
+**Import** (Settings → Import & export) works with QuickBooks Online, QuickBooks Desktop and any spreadsheet. Re-importing an updated file shows what changed, adds what's new, and only deletes what you tick. Undo is available after each import.
+
+**Automatic sync with QuickBooks Online** (Settings → QuickBooks):
+- Customers, invoices and sales receipts come in as customers and jobs, matched to anyone already here.
+- Changes arrive within a minute or two (Intuit webhooks), with a nightly catch-up and a weekly full check.
+- Blank fields never erase anything; notes are added to. Anything deleted or made inactive in QuickBooks is listed for an admin to approve, never deleted automatically.
+- Read-only: Informa never changes anything in QuickBooks.
+- Uses Intuit's free Builder tier (500,000 reads a month); each company uses a few hundred.
+
+Setting it up:
+1. developer.intuit.com → create an app (QuickBooks Online and Payments). Add the Redirect URI `<worker>/qb/callback` in its Settings.
+2. `npm run setup` → paste the Client ID and Client secret (Development keys + `sandbox` to test).
+3. In the Intuit app's Webhooks page: endpoint `<worker>/qb/webhook`, tick Customer, Invoice and SalesReceipt, save, copy the Verifier Token, and run `npm run setup` again to paste it.
+4. For real companies: Get production keys in the Intuit app (Terms: `/legal/terms.html`, Privacy: `/legal/privacy.html`, Disconnect URL: `/#settings/quickbooks`), add the same Redirect URI and webhook under Production, and run `npm run setup` with the production keys.
+
+Note: Cloudflare's free Workers plan limits processing time per run. A company's first sync with several thousand customers and invoices may need the $5/month Workers plan.
+
 ## How it's built
 
 | Part | Where | What it does |

@@ -64,6 +64,7 @@ async function boot() {
   const params = new URLSearchParams(location.search);
   if (params.get("invite")) LS.set("inf_invite", params.get("invite"));
   if (params.get("billing") === "done") S.billingDone = true;
+  if (params.get("qb")) S.qbReturn = { result: params.get("qb"), msg: params.get("msg") || "" };
   if (!DEMO && !(CFG.supabaseUrl && CFG.supabaseAnonKey)) return showSetupNeeded();
   S.be = DEMO ? demoBackend() : supabaseBackend();
   S.be.onAuth((event) => {
@@ -141,6 +142,11 @@ async function openOrg(org) {
   checkPush();
   loadIntegrations();
   maybeStartTour();
+  if (S.qbReturn) {
+    const r = S.qbReturn; S.qbReturn = null;
+    toast(r.result === "connected" ? "QuickBooks connected. Bringing in your customers and invoices…" : r.result === "cancelled" ? "QuickBooks wasn't connected." : `QuickBooks couldn't connect${r.msg ? `: ${r.msg}` : "."}`);
+    if (r.result === "connected") loadQb(true);
+  }
   if (S.billingDone) { S.billingDone = false; toast("Thanks! Finishing up your subscription…"); for (let i = 0; i < 6; i++) { await new Promise((res) => setTimeout(res, 2500)); await loadBilling(); if (S.bill && S.bill.subscribed) { toast("You're subscribed. Thank you!"); break; } } }
   if (!DEMO) S.be.status().then((s) => { S.status = s; render(); }).catch(() => {});
 }
@@ -263,6 +269,7 @@ function onRoute() {
   if (S.route.startsWith("settings/reminders") && S.org) loadIntegrations();
   if (S.route.startsWith("admin") && S.me && S.me.isAdmin && (!S.admin || !S.route.startsWith("admin/org"))) loadAdmin();
   if (S.route === "settings/billing" && S.org) loadBilling();
+  if ((S.route === "settings/quickbooks" || S.route === "settings") && S.org) loadQb();
   const m = S.route.match(/^c\/(.+)$/);
   if (m && S.org && !DEMO) S.be.log(S.org.id, m[1]).then((l) => { S.logs[m[1]] = l; render(true); }).catch(() => {});
 }
@@ -499,6 +506,7 @@ function viewCustomer(c) {
   }).join("");
   const log = (S.logs[c.id] || []).filter((l) => l.status === "sent").slice(0, 3);
   return `<button class="back" data-act="back">${icon("back", 20)}Customers</button>
+  ${c.qbDeleted ? `<div class="banner warn">${icon("swap", 20)}<div class="body"><strong>Deleted in QuickBooks</strong><div class="small">This customer was deleted or made inactive in QuickBooks on ${esc(fmt(c.qbDeleted))}.</div></div>${canAdmin() ? `<a class="btn sm" href="#settings/quickbooks">Review</a>` : ""}</div>` : ""}
   <section class="hero"><div class="hero-top"><span class="avatar lg">${esc(initials(c.name))}</span><div class="body"><h1>${esc(c.name)}</h1>
     <div class="muted small">${esc([c.address, c.source ? "via " + c.source : ""].filter(Boolean).join(" · "))}</div>
     <div class="row-btns" style="margin-top:6px">${c.plan && c.plan.active ? `<span class="chip acc">${esc(planName(c, S.org))}</span>` : ""}${an.on ? `<span class="chip ok">Auto reminders on</span>` : ""}${c.example ? '<span class="chip example">Example</span>' : ""}</div></div>
@@ -644,6 +652,7 @@ function viewSettings() {
   if (r === "settings/plans") return viewPlans();
   if (r === "settings/data") return viewData();
   if (r === "settings/import") return viewImport();
+  if (r === "settings/quickbooks") return viewQuickbooks();
   if (r === "settings/billing") return viewBilling();
   const roleName = ROLE_NAME[S.role] || "";
   return `<div class="page-h"><h1>Settings</h1></div>
@@ -652,6 +661,7 @@ function viewSettings() {
     ${canAdmin() ? settingsRow("settings/plans", "wrench", "Maintenance plans", `${plans().length} plan${plans().length === 1 ? "" : "s"}`) : ""}
     ${settingsRow("settings/team", "team", "Team", canAdmin() ? "Add technicians and office staff" : "See who's on the team")}
     ${settingsRow("settings/reminders", "bell", "Reminders & notifications", S.pushOn ? "Notifications on for this phone" : "Morning summary, automatic messages")}
+    ${canAdmin() ? settingsRow("settings/quickbooks", "swap", "QuickBooks", qbSummary()) : ""}
     ${settingsRow("settings/data", "download", "Import & export", canAdmin() ? "Import from QuickBooks, spreadsheets, backup" : "Spreadsheet or full backup")}
     ${canAdmin() ? settingsRow("settings/billing", "card", "Billing", billingSummary()) : ""}
   </div></section>
@@ -769,6 +779,7 @@ function viewData() {
   return `${backTo("settings", "Settings")}<div class="page-h"><h1>Import & export</h1></div>
   ${canAdmin() ? `<section class="section"><div class="section-h"><h2>Import</h2></div><div class="list">
   <a class="item link" href="#settings/import" data-act="imp-start" data-v="customers"><span class="row-ic">${icon("users", 20)}</span><div class="body"><div class="title">Import customers</div><div class="sub">From QuickBooks Online, QuickBooks Desktop or a spreadsheet</div></div>${icon("chevron", 18)}</a>
+  <a class="item link" href="#settings/quickbooks"><span class="row-ic">${icon("swap", 20)}</span><div class="body"><div class="title">Connect QuickBooks Online</div><div class="sub">Keeps customers and invoices in sync automatically</div></div>${icon("chevron", 18)}</a>
   <a class="item link" href="#settings/import" data-act="imp-start" data-v="history"><span class="row-ic">${icon("wrench", 20)}</span><div class="body"><div class="title">Import past invoices</div><div class="sub">Turns them into service history</div></div>${icon("chevron", 18)}</a></div></section>` : ""}
   <section class="section"><div class="section-h"><h2>Export</h2></div>
   <div class="list">
@@ -963,6 +974,74 @@ async function impUndo() {
   });
 }
 
+/* ---------------------------------------------------------------- QuickBooks Online sync */
+let qbPoll = null;
+async function loadQb(poll) {
+  if (!S.org || !canAdmin()) return;
+  try { S.qb = await S.be.qbStatus(S.org.id); } catch { S.qb = S.qb || null; }
+  if (S.route === "settings/quickbooks" || S.route === "settings") render(true);
+  // While a sync is running (e.g. right after connecting), check back until it's done and pull in the new data.
+  clearTimeout(qbPoll);
+  if (S.qb && (S.qb.syncing || poll) && S.route === "settings/quickbooks") qbPoll = setTimeout(async () => { await loadQb(false); if (S.qb && !S.qb.syncing) refresh(true); }, 3000);
+}
+const qbReview = () => {
+  const custs = S.customers.filter((c) => c.qbDeleted);
+  const jobs = S.customers.flatMap((c) => (c.visits || []).filter((v) => v.qbDeleted && !c.qbDeleted).map((v) => ({ c, v })));
+  return { custs, jobs, n: custs.length + jobs.length };
+};
+function qbSummary() {
+  const q = S.qb;
+  if (!q) return "Not connected";
+  if (q.status === "expired") return "Needs reconnecting";
+  if (q.status === "error") return "Last sync had a problem";
+  const r = qbReview().n;
+  return `${esc(q.company_name || "Connected")}${q.last_sync_at ? ` · synced ${ago(q.last_sync_at)}` : " · first sync running"}${r ? ` · ${r} to review` : ""}`;
+}
+function viewQuickbooks() {
+  const head = `${backTo("settings", "Settings")}<div class="page-h"><h1>QuickBooks</h1><div class="muted">Keep ${esc(PLATFORM)} in step with QuickBooks Online automatically</div></div>`;
+  if (!canAdmin()) return head + `<div class="list"><div class="empty">Only company admins can manage QuickBooks.</div></div>`;
+  const q = S.qb, off = !DEMO && S.status && S.status.quickbooks === false;
+  const how = `<section class="card"><h3>How it works</h3><ul class="plain-list">
+      <li>${icon("check", 16)}<span>Customers and their invoices and sales receipts come into ${esc(PLATFORM)} as customers and jobs. Anyone already here is matched, not duplicated.</span></li>
+      <li>${icon("check", 16)}<span>Changes in QuickBooks show up here within a minute or two, and everything is double-checked every night.</span></li>
+      <li>${icon("check", 16)}<span>A blank field in QuickBooks never erases anything here, and notes are added to, not replaced.</span></li>
+      <li>${icon("check", 16)}<span>Nothing is deleted automatically. If a customer or invoice is deleted in QuickBooks, it's listed here for you to approve.</span></li>
+      <li>${icon("check", 16)}<span>${esc(PLATFORM)} only reads from QuickBooks. It never changes anything in your books.</span></li></ul></section>`;
+  if (!q) {
+    if (off) return head + how + `<section class="card"><strong>Not switched on yet</strong><div class="small muted">The QuickBooks connection hasn't been set up for ${esc(PLATFORM)} yet.${S.me && S.me.isAdmin ? " Run <code>npm run setup</code> with your Intuit keys." : " Contact support."}</div></section>`;
+    return head + how + `<button class="btn block qb-btn" data-act="qb-connect">${qbLogo()} Connect to QuickBooks</button>
+      <div class="small muted pad">You'll sign in to QuickBooks and choose your company. You can disconnect anytime. Using QuickBooks Desktop? Use <a href="#settings/import" data-act="imp-start" data-v="customers">Import</a> instead.</div>`;
+  }
+  const R = qbReview(), lr = q.last_result;
+  const state = q.status === "expired"
+    ? `<div class="banner bad">${icon("shield", 20)}<div class="body"><strong>QuickBooks needs reconnecting</strong><div class="small">The connection expired, which happens now and then for security. Nothing was lost.</div></div><button class="btn sm primary" data-act="qb-connect">Reconnect</button></div>`
+    : q.status === "error" ? `<div class="banner warn">${icon("clock", 20)}<div class="body"><strong>The last sync had a problem</strong><div class="small">${esc(q.last_error || "")} It will try again automatically.</div></div></div>` : "";
+  const review = R.n ? `<section class="section imp-danger"><div class="section-h"><h2>Deleted in QuickBooks</h2></div>
+    <div class="small muted pad">These were deleted or made inactive in QuickBooks. Choose whether to delete them here too, or keep them (they'll stay in ${esc(PLATFORM)} and stop syncing).</div>
+    <div class="list">${R.custs.map((c) => `<div class="item"><span class="avatar">${esc(initials(c.name))}</span><div class="body"><a class="title" href="#c/${c.id}">${esc(c.name)}</a><div class="sub wrap">Customer · ${plural((c.visits || []).length, "job")} in their history</div></div><div class="end row-btns"><button class="btn sm" data-act="qb-keep" data-id="${c.id}">Keep</button><button class="btn sm danger" data-act="qb-del" data-id="${c.id}">Delete</button></div></div>`).join("")}
+      ${R.jobs.map(({ c, v }) => `<div class="item"><div class="body"><div class="title">${esc(c.name)}</div><div class="sub wrap">Job · ${esc(fmt(v.date))} · ${esc(v.summary || "")} · ${money(v.amount, settings().currency)}</div></div><div class="end row-btns"><button class="btn sm" data-act="qb-keep" data-id="${c.id}" data-v="${v.id}">Keep</button><button class="btn sm danger" data-act="qb-del" data-id="${c.id}" data-v="${v.id}">Delete</button></div></div>`).join("")}</div>
+    ${R.n > 1 ? `<div class="imp-sel small muted"><span>${R.n} to review</span><button class="btn sm quiet" data-act="qb-keep-all">Keep all</button><button class="btn sm quiet danger-text" data-act="qb-del-all">Delete all</button></div>` : ""}</section>` : "";
+  const changes = (q.changes || []).slice(0, 15);
+  const kindLabel = { added: "Added", updated: "Updated", flagged: "Deleted in QuickBooks" };
+  return head + state + `
+  <section class="card"><div class="setting"><span class="row-ic qb-mark">${qbLogo()}</span><div class="body"><strong>${esc(q.company_name || "QuickBooks company")}</strong>${q.environment === "sandbox" ? ' <span class="chip warn">Sandbox</span>' : ""}
+    <div class="small muted">${q.syncing ? "Syncing now…" : q.last_sync_at ? `Last synced ${ago(q.last_sync_at)}` : "First sync starting…"}${q.connected_at ? ` · connected ${fmtIso(q.connected_at)}` : ""}</div></div>
+    <button class="btn sm" data-act="qb-sync" ${q.syncing || q.status === "expired" ? "disabled" : ""}>${q.syncing ? "Syncing…" : "Sync now"}</button></div>
+    ${lr ? `<div class="small muted">Last sync: ${[lr.added && `${plural(lr.added, "customer")} added`, lr.updated && `${lr.updated} updated`, lr.jobsAdded && `${plural(lr.jobsAdded, "job")} added`, lr.jobsUpdated && `${plural(lr.jobsUpdated, "job")} updated`, (lr.flagged || lr.jobsFlagged) && `${(lr.flagged || 0) + (lr.jobsFlagged || 0)} to review`].filter(Boolean).join(", ") || "everything was already up to date"}.</div>` : ""}</section>
+  ${review}
+  <section class="section"><div class="section-h"><h2>Recent changes from QuickBooks</h2></div><div class="list">${changes.map((x) => `<div class="item"><div class="body"><div class="title">${esc(x.name)}</div><div class="sub">${kindLabel[x.kind] || x.kind}${x.fields ? `: ${x.fields.map((f) => FIELD_LABEL[f] || f).join(", ").toLowerCase()}` : ""} · ${esc(ago(x.at))}</div></div></div>`).join("") || `<div class="empty small">Changes will show up here as they come in.</div>`}</div></section>
+  ${how}
+  ${(q.error_log || []).length ? `<details class="card qb-log"><summary><strong>Problem log</strong> <span class="small muted">(${q.error_log.length}) for support</span></summary>
+    <div class="small muted">If QuickBooks support asks, copy these. The intuit_tid lets Intuit find the exact request.</div>
+    <pre>${esc(q.error_log.map((x) => `${x.at}  ${x.status || ""} ${x.path || ""}  intuit_tid=${x.intuit_tid || "-"}  ${x.message}`).join("\n"))}</pre>
+    <button class="btn sm" data-act="qb-copylog">Copy log</button></details>` : ""}
+  <button class="btn block danger" data-act="qb-disconnect">Disconnect QuickBooks</button>`;
+}
+const qbLogo = () => icon("swap", 20);   // a neutral icon: Intuit doesn't allow look-alike QuickBooks logos
+function qbResolve(cid, vid, del) {
+  if (!vid) { if (del) removeCustomer(cid); else edit(cid, (c) => { delete c.qbDeleted; delete c.importKey; }); return; }
+  edit(cid, (c) => { if (del) c.visits = (c.visits || []).filter((v) => v.id !== vid); else { const v = (c.visits || []).find((x) => x.id === vid); if (v) { delete v.qbDeleted; delete v.ref; } } });
+}
 /* ---------------------------------------------------------------- Billing (each company) */
 async function loadBilling() {
   if (!S.org) return;
@@ -1251,6 +1330,9 @@ const TOUR = [
   { ch: "Reminders", route: "settings/reminders", sel: '[data-tour="kinds"]', optional: true, when: () => canAdmin(), t: () => "Choose what goes out", d: () => "Pick which messages are sent automatically and how many days before a tune-up the reminder goes out. Only customers with Automatic reminders on get them." },
   { ch: "Reminders", route: "settings/reminders", when: () => !canAdmin(), t: () => "Automatic messages", d: () => "Your company admin connects the email and texting accounts that automatic reminders are sent from. Until they do, the Email button opens your phone's email app." },
   { ch: "Settings", route: "settings", sel: 'a[href="#settings/team"]', when: () => canAdmin(), t: () => "Bring in your team", d: () => "Invite technicians and office staff. Admins can change everything, technicians can edit customers, and view-only people can just look." },
+  { ch: "Settings", route: "settings", sel: 'a[href="#settings/quickbooks"]', when: () => canAdmin(), cta: () => (S.qb ? null : { label: "Connect QuickBooks", act: "qb" }),
+    t: () => "Use QuickBooks Online?", d: () => (S.qb ? `You're connected to ${esc(S.qb.company_name || "QuickBooks")}. New and changed customers and invoices come in automatically, and anything deleted in QuickBooks waits here for your OK.` : `Connect it and your customers and invoices come in automatically, and stay in sync. ${esc(PLATFORM)} only reads from QuickBooks, never changes your books, and never deletes anything without asking.`) },
+  { ch: "Settings", route: "settings", sel: 'a[href="#settings/data"]', when: () => canAdmin(), t: () => "Import or export", d: () => "Bring in customers and past invoices from a QuickBooks export (Online or Desktop) or any spreadsheet. Import the same sheet again later and it shows what changed and only adds what's new. You can also download everything here." },
   { ch: "Settings", route: "settings", sel: 'a[href="#settings/plans"]', when: () => canAdmin(), t: () => "Maintenance plans", d: () => "Set up your plans with a price and how often tune-ups happen. Signing a customer up sets their tune-up dates automatically." },
   { ch: "Install", skip: "Skip install", route: "settings", sel: '[data-act="install"]', when: () => !isStandalone(), t: () => (isPhone() ? "Install it on your phone" : "Install the app"), d: () => `${esc(PLATFORM)} works best installed: it opens from your home screen like any app, works with no signal, updates itself${isIOS() ? ", and on iPhone it's the only way to get the morning summary" : ""}. You can always do this later from here.` },
   { ch: "Install", skip: "Skip install", route: "settings", when: () => !isStandalone(), cta: () => (installEvt ? { label: `Install ${PLATFORM} now`, act: "install-now", primary: true } : null), t: () => (installEvt ? "Install in one tap" : isIOS() ? "Add it to your home screen" : "How to install"), d: () => installStepsHtml() },
@@ -1671,6 +1753,14 @@ document.addEventListener("click", async (ev) => {
     case "imp-all": { const k = el.dataset.k, all = !!el.dataset.v, P = S.imp.plan, n = (k === "chg" ? P.changes : k === "jchg" ? P.changed : k === "del" ? P.missing : P.missing).length;
       if (k === "chg" || k === "jchg") S.imp.off[k] = all ? new Set() : new Set([...Array(n).keys()]); else S.imp.on[k] = all ? new Set([...Array(n).keys()]) : new Set();
       render(true); break; }
+    case "qb-connect": busy(async () => { const r = await S.be.qbConnect(S.org.id); if (DEMO) { toast("In the real app this opens the QuickBooks sign-in."); S.qb = await S.be.qbStatus(S.org.id); await refresh(true); render(); return; } location.href = r.url; }); break;
+    case "qb-sync": busy(async () => { S.qb = { ...S.qb, syncing: true }; render(true); const r = await S.be.qbSync(S.org.id); await refresh(true); await loadQb(); toast(r && r.error ? `Sync problem: ${r.error}` : r && r.skipped ? "A sync is already running." : "Up to date with QuickBooks"); }); break;
+    case "qb-disconnect": openSheet({ type: "confirm", title: "Disconnect QuickBooks?", text: `Changes in QuickBooks will stop coming into ${PLATFORM}. Everything already here stays. You can reconnect anytime.`, yes: "Disconnect", run: () => busy(async () => { await S.be.qbDisconnect(S.org.id); S.qb = null; toast("QuickBooks disconnected"); render(); }) }); break;
+    case "qb-keep": qbResolve(el.dataset.id, el.dataset.v, false); toast("Kept"); break;
+    case "qb-del": { const id = el.dataset.id, v = el.dataset.v, c = byId(id); openSheet({ type: "confirm", title: v ? "Delete this job?" : `Delete ${c ? c.name : "this customer"}?`, text: v ? "It's removed from their service history." : "Their equipment, jobs and to-dos are deleted too.", yes: "Delete", run: () => { qbResolve(id, v, true); toast("Deleted"); } }); break; }
+    case "qb-copylog": { const t = (S.qb.error_log || []).map((x) => JSON.stringify(x)).join("\n"); navigator.clipboard.writeText(t).then(() => toast("Copied"), () => toast("Couldn't copy")); break; }
+    case "qb-keep-all": { const R = qbReview(); R.custs.forEach((c) => qbResolve(c.id, null, false)); R.jobs.forEach(({ c, v }) => qbResolve(c.id, v.id, false)); toast("All kept"); break; }
+    case "qb-del-all": { const R = qbReview(); openSheet({ type: "confirm", title: `Delete all ${R.n}?`, text: "Everything listed is deleted here too, including those customers' equipment, jobs and to-dos.", yes: "Delete all", run: () => { R.custs.forEach((c) => qbResolve(c.id, null, true)); R.jobs.forEach(({ c, v }) => qbResolve(c.id, v.id, true)); toast("Deleted"); } }); break; }
     case "imp-run": { const I = S.imp, nDel = I.kind === "history" ? I.on.jdel.size : I.on.del.size;
       if (nDel) openSheet({ type: "confirm", title: `Delete ${nDel} ${I.kind === "history" ? (nDel === 1 ? "job" : "jobs") : (nDel === 1 ? "customer" : "customers")}?`, text: I.kind === "history" ? "The ticked jobs are removed from service history. You can undo the whole import afterwards." : "The ticked customers are deleted along with their equipment, jobs and to-dos. You can undo the whole import afterwards.", yes: "Delete and import", run: impRun });
       else impRun(); break; }
@@ -1681,7 +1771,7 @@ document.addEventListener("click", async (ev) => {
     case "tour-next": tourStep(S.tour.i + 1, 1); break;
     case "tour-back": tourStep(S.tour.i - 1, -1); break;
     case "tour-done": endTour(); break;
-    case "tour-cta": { const a = el.dataset.cta; endTour(true); if (a === "gmail-setup") openSheet({ type: "gmail" }); else if (a === "sms-setup") openSheet({ type: "sms" }); break; }
+    case "tour-cta": { const a = el.dataset.cta; endTour(true); if (a === "gmail-setup") openSheet({ type: "gmail" }); else if (a === "sms-setup") openSheet({ type: "sms" }); else if (a === "qb") go("settings/quickbooks"); break; }
     case "gs-hide": LS.set("inf_gs_hidden_" + S.org.id, 1); render(); toast("Hidden. The App tour is in Settings → Help."); break;
     case "ins-tab": S.insTab = el.dataset.v; render(); window.scrollTo(0, 0); break;
     case "admin-filter": S.adminFilter = el.dataset.f; render(); break;

@@ -106,6 +106,10 @@ export function supabaseBackend() {
     billingStatus: async (orgId) => must(await sb.rpc("org_billing_status", { p_org: orgId })),
     checkout: async (orgId, interval) => worker("/billing/checkout", { orgId, interval }, await token()),
     billingPortal: async (orgId) => worker("/billing/portal", { orgId }, await token()),
+    qbStatus: async (orgId) => must(await sb.rpc("qb_status", { p_org: orgId })),
+    qbConnect: async (orgId) => worker("/qb/connect", { orgId }, await token()),
+    qbSync: async (orgId, full) => worker("/qb/sync", { orgId, full: !!full }, await token()),
+    qbDisconnect: async (orgId) => worker("/qb/disconnect", { orgId }, await token()),
     switchInterval: async (orgId, interval) => worker("/billing/switch", { orgId, interval }, await token()),
     syncSeats: async (orgId) => worker("/billing/seats", { orgId }, await token()).catch(() => null),
     pricing: async () => must(await sb.rpc("pricing")),
@@ -177,6 +181,7 @@ export function demoBackend() {
   const data = { o_green: demoExamples(), o_north: [] };
   const team = { o_green: [{ user_id: "u_demo", email: me.email, full_name: "Jayden", role: "admin", pending: false }, { user_id: "u_t1", email: "mike@greenleafmech.com", full_name: "Mike", role: "tech", pending: false }, { user_id: "u_v1", email: "office@greenleafmech.com", full_name: "Sam (office)", role: "viewer", pending: false }, { user_id: null, email: "apprentice@example.com", full_name: "", role: "tech", pending: true, token: "demo123" }], o_north: [] };
   const sleep = (ms = 120) => new Promise((r) => setTimeout(r, ms));
+  let qbDemo = null;
   let session = { user: { id: me.id, email: me.email } };
   const integ = { gmail: null };
   const pricing = { currency: "cad", base_month: 1900, base_year: 19000, seat_month: 500, seat_year: 5000, included_users: 3, trial_days: 30, grace_days: 14 };
@@ -208,6 +213,10 @@ export function demoBackend() {
     integrations: async () => ({ sms: false, gmail: integ.gmail }), setSms: async () => {},
     setGmail: async (o, address) => { integ.gmail = address || null; }, testEmail: async () => ({ ok: true }), sendEmail: async () => ({ ok: true }), rotateCalendar: async () => "demo1111111111111111111111111111demo",
     acceptTerms: async () => {}, billingStatus: async (orgId) => ({ ...(bill[orgId] || bill.o_north), pricing }),
+    qbStatus: async () => qbDemo, qbConnect: async () => { qbDemo = { company_name: "Greenleaf Mechanical (sandbox)", environment: "sandbox", status: "connected", connected_at: new Date().toISOString(), last_sync_at: new Date(Date.now() - 4 * 60000).toISOString(), last_result: { added: 2, updated: 1, flagged: 0, jobsAdded: 5, jobsUpdated: 0, jobsFlagged: 0 }, changes: [{ at: new Date(Date.now() - 4 * 60000).toISOString(), kind: "updated", name: "Linda Marchetti", fields: ["phone"] }, { at: new Date(Date.now() - 4 * 60000).toISOString(), kind: "added", name: "Thomas Nguyen" }] };
+      const gone = data.o_green[data.o_green.length - 1]; if (gone) { gone.qbDeleted = new Date().toISOString().slice(0, 10); qbDemo.changes.unshift({ at: new Date().toISOString(), kind: "flagged", name: gone.name }); }
+      return { url: "" }; },
+    qbSync: async () => { await new Promise((r) => setTimeout(r, 600)); if (qbDemo) qbDemo.last_sync_at = new Date().toISOString(); return { added: 0 }; }, qbDisconnect: async () => { qbDemo = null; },
     checkout: async () => ({ url: "#settings/billing" }), billingPortal: async () => ({ url: "#settings/billing" }), switchInterval: async () => ({ ok: true }), syncSeats: async () => null,
     pricing: async () => pricing, adminSetComp: async (id, f) => { bill[id] = { ...(bill[id] || {}), comp: f, state: f ? "free" : "trial" }; },
     adminSetDisabled: async (id, off) => { const o = orgs.find((x) => x.id === id); o.disabled = off; }, adminSetTrial: async (id, ends) => { bill[id] = { ...(bill[id] || {}), state: "trial", trial_ends_at: ends }; },

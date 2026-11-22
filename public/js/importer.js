@@ -231,7 +231,10 @@ const same = {
 };
 /** Turns spreadsheet rows into a plan: customers to add, changes to customers already here (field by field),
     customers that match exactly, and previously imported customers that are missing from this file. */
-export function planCustomers(rows, headerRow, map, existing) {
+export function planCustomers(rows, headerRow, map, existing, opts = {}) {
+  // opts.keyPrefix: which linked customers count as "missing" if absent ("sheet:" for file imports, "qb:" for QuickBooks sync).
+  // map.key: a column holding a permanent ID (QuickBooks customer Id), used instead of the name.
+  const prefix = opts.keyPrefix || "sheet:";
   const byKey = new Map(), byEmail = new Map(), byPhone = new Map(), byName = new Map();
   const index = (c) => {
     if (c.importKey) byKey.set(c.importKey, c);
@@ -265,9 +268,13 @@ export function planCustomers(rows, headerRow, map, existing) {
     const notesParts = [val(row, map.notes)];
     if (company && company !== name) notesParts.push(`Company: ${company}`);
     if (others.length) notesParts.push(`Other phone: ${others.join(", ")}`);
-    const key = importKey(name);
+    const key = map.key !== undefined && val(row, map.key) ? prefix + val(row, map.key) : importKey(name);
+    // Never merge two records that each have their own QuickBooks ID.
+    const fits = (m) => m && !(m.importKey && m.importKey.startsWith("qb:") && key.startsWith("qb:") && m.importKey !== key);
     const c = { name, phone, email, address, notes: notesParts.filter(Boolean).join("\n"), importKey: key };
-    const match = byKey.get(key) || (email && byEmail.get(email)) || (phoneKey(phone).length >= 7 && byPhone.get(phoneKey(phone))) || nameKeys(name).map((k) => byName.get(k)).find(Boolean);
+    // With permanent IDs, a customer already claimed by one ID can't be claimed by another (two people, same name).
+    const free = (m) => fits(m) && !(map.key !== undefined && seen.has(m));
+    const match = byKey.get(key) || [email && byEmail.get(email), phoneKey(phone).length >= 7 && byPhone.get(phoneKey(phone)), ...nameKeys(name).map((k) => byName.get(k))].find(free);
     if (match) {
       if (seen.has(match)) continue;          // the same person twice in the file
       seen.add(match);
@@ -276,15 +283,18 @@ export function planCustomers(rows, headerRow, map, existing) {
       const fields = {};
       for (const k of ["name", "phone", "email", "address"]) if (c[k] && !same[k](c[k], match[k])) fields[k] = { from: match[k] || "", to: c[k] };
       if (c.notes && !(match.notes || "").includes(c.notes)) fields.notes = { from: match.notes || "", to: [match.notes, c.notes].filter(Boolean).join("\n"), added: c.notes };
-      const linkOnly = match.id && match.importKey !== key;
-      if (Object.keys(fields).length) out.changes.push({ id: match.id, name: match.name, fields, importKey: key });
-      else out.same.push({ id: match.id, name: match.name, importKey: key, relink: linkOnly });
+      // A file import never takes over a customer linked to QuickBooks; QuickBooks sync does link file-imported ones.
+      const keepKey = (match.importKey || "").startsWith("qb:") && !key.startsWith("qb:");
+      const finalKey = keepKey ? match.importKey : key;
+      const linkOnly = match.id && match.importKey !== finalKey;
+      if (Object.keys(fields).length) out.changes.push({ id: match.id, name: match.name, fields, importKey: finalKey });
+      else out.same.push({ id: match.id, name: match.name, importKey: finalKey, relink: linkOnly });
       continue;
     }
     out.add.push(c); index(c); seen.add(c);
   }
   // Customers brought in by an earlier import who aren't in this file. Never ones added by hand.
-  out.missing = existing.filter((c) => c.importKey && c.id && !seen.has(c)).map((c) => ({ id: c.id, name: c.name, phone: c.phone, jobs: (c.visits || []).length }));
+  out.missing = existing.filter((c) => c.importKey && c.importKey.startsWith(prefix) && c.id && !seen.has(c) && !c.qbDeleted).map((c) => ({ id: c.id, name: c.name, phone: c.phone, jobs: (c.visits || []).length }));
   return out;
 }
 
@@ -346,7 +356,7 @@ export function planHistory(rows, headerRow, map, customers, opts = {}) {
   }).sort((a, b) => a.date.localeCompare(b.date));
   const matched = [], changed = [], unmatched = new Map(); let already = 0;
   for (const j of jobs) {
-    const c = nameKeys(j.customer).map((k) => byName.get(k)).find(Boolean);
+    const c = (opts.resolve && opts.resolve(j.customer)) || nameKeys(j.customer).map((k) => byName.get(k)).find(Boolean);
     if (!c) { if (!unmatched.has(keyOf(j.customer))) unmatched.set(keyOf(j.customer), { name: j.customer, jobs: [] }); unmatched.get(keyOf(j.customer)).jobs.push(j); continue; }
     const v = (c.visits || []).find((x) => x.ref === j.ref);
     if (!v) { matched.push({ ...j, customerId: c.id }); continue; }

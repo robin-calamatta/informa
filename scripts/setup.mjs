@@ -122,6 +122,20 @@ async function main() {
     console.log(c.d("  Leave blank to skip: companies stay on their trial or free accounts until you add it."));
     cfg.stripeKey = await ask("Stripe secret key", cfg.stripeKey || "", { required: false });
     if (cfg.stripeKey && !/^(sk|rk)_(test|live)_/.test(cfg.stripeKey)) fail("That doesn't look like a Stripe secret key (it starts with sk_test_ or sk_live_).");
+
+    step("3c", "QuickBooks Online sync (optional)");
+    console.log(c.d("  Lets companies connect QuickBooks Online so customers and invoices sync automatically."));
+    console.log(c.d("  At https://developer.intuit.com → your app → Keys and credentials (Development to test with your sandbox,"));
+    console.log(c.d("  Production for real companies), turn on Show credentials and copy them. Leave blank to skip."));
+    cfg.qbClientId = await ask("Intuit Client ID", cfg.qbClientId || "", { required: false });
+    if (cfg.qbClientId) {
+      cfg.qbClientSecret = await ask("Intuit Client secret", cfg.qbClientSecret || "", { required: false });
+      const envAns = (await ask("Are these Development (sandbox) or Production keys? Type sandbox or production", cfg.qbEnv || "sandbox")).toLowerCase();
+      cfg.qbEnv = envAns.startsWith("p") ? "production" : "sandbox";
+      console.log(c.d("  Webhooks page in the same Intuit app → copy the Verifier Token (leave blank if you haven't set up webhooks yet;"));
+      console.log(c.d("  syncing still happens nightly and with Sync now, just not instantly)."));
+      cfg.qbVerifier = await ask("Intuit webhook Verifier Token", cfg.qbVerifier || "", { required: false });
+    }
     save(cfg);
   }
 
@@ -191,6 +205,7 @@ async function main() {
     `APP_URL = ${JSON.stringify(appUrl)}`,
     `ALLOWED_ORIGINS = ${JSON.stringify(origins.join(","))}`,
     `PLATFORM_NAME = ${JSON.stringify(cfg.platformName)}`,
+    `QB_ENV = ${JSON.stringify(cfg.qbEnv || "sandbox")}`,
     `EMAIL_FROM_ADDRESS = ${JSON.stringify(cfg.resendKey ? cfg.emailFrom : "")}`,
     "",
   ].join("\n"));
@@ -211,6 +226,8 @@ async function main() {
     VAPID_PUBLIC_KEY: cfg.vapid.publicKey, VAPID_PRIVATE_KEY: cfg.vapid.privateKey,
     ...(cfg.resendKey ? { RESEND_API_KEY: cfg.resendKey } : {}),
     ...stripeSecrets,
+    ...(cfg.qbClientId && cfg.qbClientSecret ? { QB_CLIENT_ID: cfg.qbClientId, QB_CLIENT_SECRET: cfg.qbClientSecret } : {}),
+    ...(cfg.qbVerifier ? { QB_WEBHOOK_VERIFIER: cfg.qbVerifier } : {}),
   }), { mode: 0o600 });
   try { await wrangler(["secret", "bulk", secretsFile], { cwd: join(ROOT, "reminder-worker"), quiet: true }); ok("Reminder service is running (every morning at 7 am Toronto time)"); }
   finally { unlinkSync(secretsFile); }
@@ -247,6 +264,10 @@ ${cfg.stripeKey ? `  ${c.b("Stripe")} (${/_live_/.test(cfg.stripeKey) ? "live" :
     Smart Retries, and the emails for failed payments and upcoming renewals.
 ` : `  ${c.y("Payments are off.")} Run ${c.b("npm run setup")} again with your Stripe key when you're ready to charge.
 `}
+${cfg.qbClientId ? `  ${c.b("QuickBooks")} (${cfg.qbEnv}): in your Intuit app, make sure these are set for ${cfg.qbEnv === "production" ? "Production" : "Development"}:
+    Redirect URI (Settings):  ${cfg.workerUrl}/qb/callback
+    Webhook endpoint (Webhooks, tick Customer, Invoice and SalesReceipt):  ${cfg.workerUrl}/qb/webhook
+` : ""}
   Code changes later: ${c.b("npm run deploy")}   ·   Try it locally: ${c.b("npm run dev")}
 `);
 }

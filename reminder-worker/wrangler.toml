@@ -11,6 +11,7 @@ crons = ["0 12 * * *"]
 APP_URL = "https://informa-app.pages.dev"
 ALLOWED_ORIGINS = "https://informa-app.pages.dev,http://localhost:8788"
 PLATFORM_NAME = "informa"
+QB_ENV = "sandbox"
 EMAIL_FROM_ADDRESS = ""
 
 # Secrets (set by `npm run setup`, or `npx wrangler secret put NAME` from this folder):

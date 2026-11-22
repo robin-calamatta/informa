@@ -609,6 +609,43 @@ begin
     from profiles p left join auth.users u on u.id = p.id order by p.created_at desc;
 end $$;
 
+-- QuickBooks Online connections. Tokens are only ever read by the reminder service (service role): no policies.
+create table if not exists public.qb_connections (
+  org_id            uuid primary key references public.organizations(id) on delete cascade,
+  realm_id          text not null,
+  company_name      text not null default '',
+  environment       text not null default 'sandbox',
+  access_token      text not null,
+  refresh_token     text not null,
+  access_expires_at timestamptz,
+  refresh_expires_at timestamptz,
+  status            text not null default 'connected' check (status in ('connected', 'expired', 'error')),
+  last_error        text,
+  connected_by      uuid references auth.users(id) on delete set null,
+  connected_at      timestamptz not null default now(),
+  last_sync_at      timestamptz,
+  last_full_sync_at timestamptz,
+  sync_started_at   timestamptz,
+  last_result       jsonb,
+  changes           jsonb not null default '[]'::jsonb
+);
+alter table public.qb_connections add column if not exists error_log jsonb not null default '[]'::jsonb;
+create index if not exists qb_connections_realm_idx on public.qb_connections (realm_id);
+alter table public.qb_connections enable row level security;
+
+-- What the app shows about the connection (never the tokens).
+create or replace function public.qb_status(p_org uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare q qb_connections;
+begin
+  if not (public.is_member(p_org) or public.is_platform_admin()) then raise exception 'Not a member of this company'; end if;
+  select * into q from qb_connections where org_id = p_org;
+  if not found then return null; end if;
+  return jsonb_build_object('company_name', q.company_name, 'environment', q.environment, 'status', q.status, 'last_error', q.last_error,
+    'connected_at', q.connected_at, 'last_sync_at', q.last_sync_at, 'last_result', q.last_result, 'changes', q.changes,
+    'syncing', q.sync_started_at is not null and q.sync_started_at > now() - interval '10 minutes', 'error_log', q.error_log);
+end $$;
+
 -- Invitations that haven't been accepted yet, for the platform admin's Users tab.
 create or replace function public.admin_list_invites() returns table (id uuid, email text, org_id uuid, org_name text, role text, created_at timestamptz, invited_by text)
 language plpgsql stable security definer set search_path = public as $$
@@ -622,11 +659,11 @@ end $$;
 revoke all on function public.billing_state(uuid), public.org_readable(uuid), public.org_writable(uuid), public.org_billing_status(uuid), public.active_org_ids(),
   public.accept_terms(text), public.admin_set_comp(uuid, boolean), public.admin_set_disabled(uuid, boolean), public.admin_set_trial(uuid, timestamptz),
   public.admin_set_pricing(jsonb), public.admin_set_legal(jsonb), public.set_platform_gmail(text, text), public.platform_email_status(),
-  public.admin_list_orgs(), public.admin_list_users(), public.admin_list_invites(), public.touch_seen(uuid), public.pricing() from public, anon;
+  public.admin_list_orgs(), public.admin_list_users(), public.admin_list_invites(), public.touch_seen(uuid), public.qb_status(uuid), public.pricing() from public, anon;
 grant execute on function public.billing_state(uuid), public.org_readable(uuid), public.org_writable(uuid), public.org_billing_status(uuid),
   public.accept_terms(text), public.admin_set_comp(uuid, boolean), public.admin_set_disabled(uuid, boolean), public.admin_set_trial(uuid, timestamptz),
   public.admin_set_pricing(jsonb), public.admin_set_legal(jsonb), public.set_platform_gmail(text, text), public.platform_email_status(),
-  public.admin_list_orgs(), public.admin_list_users(), public.admin_list_invites(), public.touch_seen(uuid), public.pricing() to authenticated;
+  public.admin_list_orgs(), public.admin_list_users(), public.admin_list_invites(), public.touch_seen(uuid), public.qb_status(uuid), public.pricing() to authenticated;
 grant select on public.org_billing to authenticated;
 
 -- The reminder service connects as service_role; make sure it can use everything above.
