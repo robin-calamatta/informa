@@ -6,6 +6,7 @@ import {
   equipAge, openFollowups, season, draft, DRAFT_LABEL, plansOf, planName, calendarItems, VISIT_LABEL, fmtTime, upcomingVisits, bookedTuneUp,
 } from "./util.js";
 import { supabaseBackend, demoBackend } from "./backend.js";
+import { emailStatus, groups, renderEmail, TEMPLATES, TAGS, WHY_LABEL } from "./campaigns.js";
 import { readFile, detect, planCustomers, planHistory, guessDateOrder, CUSTOMER_FIELDS, HISTORY_FIELDS } from "./importer.js";
 
 const CFG = window.APP_CONFIG || {};
@@ -270,10 +271,11 @@ function onRoute() {
   if (S.route.startsWith("admin") && S.me && S.me.isAdmin && (!S.admin || !S.route.startsWith("admin/org"))) loadAdmin();
   if (S.route === "settings/billing" && S.org) loadBilling();
   if ((S.route === "settings/quickbooks" || S.route === "settings") && S.org) loadQb();
+  if (S.route.startsWith("campaigns") && S.org) { loadCampaigns(); if (!S.integ) loadIntegrations(); }
   const m = S.route.match(/^c\/(.+)$/);
   if (m && S.org && !DEMO) S.be.log(S.org.id, m[1]).then((l) => { S.logs[m[1]] = l; render(true); }).catch(() => {});
 }
-const tab = () => S.route.startsWith("c/") ? "customers" : S.route === "leads" ? "insights" : S.route.split("/")[0];
+const tab = () => S.route.startsWith("c/") || S.route.startsWith("campaigns") ? "customers" : S.route === "leads" ? "insights" : S.route.split("/")[0];
 
 /* ================================================================ render */
 function render(keepSheet) {
@@ -309,6 +311,9 @@ function viewShell() {
   else if (S.route === "leads" || S.route === "insights") body = viewInsights();
   else if (S.route === "calendar") body = viewCalendar();
   else if (S.route.startsWith("settings")) body = viewSettings();
+  else if (S.route === "campaigns") body = viewCampaigns();
+  else if (S.route === "campaigns/new") body = viewCampaignNew();
+  else if (S.route.startsWith("campaigns/")) body = viewCampaign(S.route.slice(10));
   else if (S.route.startsWith("admin")) body = S.me && S.me.isAdmin ? viewAdmin() : `<div class="empty">Admins only.</div>`;
   else body = viewToday();
   const fab = !canEdit() ? "" : ["today", "customers"].includes(S.route) ? `<button class="fab" data-act="newcust">${icon("plus")} Customer</button>`
@@ -475,7 +480,7 @@ function viewCustomers() {
   if (q) list = list.filter((c) => [c.name, c.phone, c.email, c.address, c.notes, ...(c.equipment || []).map((e) => `${e.brand} ${e.model} ${e.serial}`)].join(" ").toLowerCase().includes(q));
   list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
   const fl = [["all", "All"], ["plan", plans().length === 1 ? plans()[0].name : "On a plan"], ["auto", "Auto reminders"], ["open", "Has to-dos"]];
-  return `<div class="page-h"><h1>Customers</h1><div class="muted">${S.customers.length} total</div></div>
+  return `<div class="page-h page-h-row"><div><h1>Customers</h1><div class="muted">${S.customers.length} total</div></div>${canAdmin() ? `<a class="btn sm" href="#campaigns">${icon("mail", 16)} Email customers</a>` : ""}</div>
   <div class="search">${icon("search", 20)}<input type="search" id="search" placeholder="Name, phone, address or serial" value="${esc(S.q)}" aria-label="Search customers"></div>
   <div class="chips">${fl.map(([k, l]) => `<button data-act="filter" data-f="${k}" aria-pressed="${S.filter === k}">${esc(l)}</button>`).join("")}</div>
   <div class="list">${list.map((c) => { const md = maintDue(c), n = openFollowups(c).length;
@@ -509,7 +514,7 @@ function viewCustomer(c) {
   ${c.qbDeleted ? `<div class="banner warn">${icon("swap", 20)}<div class="body"><strong>Deleted in QuickBooks</strong><div class="small">This customer was deleted or made inactive in QuickBooks on ${esc(fmt(c.qbDeleted))}.</div></div>${canAdmin() ? `<a class="btn sm" href="#settings/quickbooks">Review</a>` : ""}</div>` : ""}
   <section class="hero"><div class="hero-top"><span class="avatar lg">${esc(initials(c.name))}</span><div class="body"><h1>${esc(c.name)}</h1>
     <div class="muted small">${esc([c.address, c.source ? "via " + c.source : ""].filter(Boolean).join(" · "))}</div>
-    <div class="row-btns" style="margin-top:6px">${c.plan && c.plan.active ? `<span class="chip acc">${esc(planName(c, S.org))}</span>` : ""}${an.on ? `<span class="chip ok">Auto reminders on</span>` : ""}${c.example ? '<span class="chip example">Example</span>' : ""}</div></div>
+    <div class="row-btns" style="margin-top:6px">${c.plan && c.plan.active ? `<span class="chip acc">${esc(planName(c, S.org))}</span>` : ""}${an.on ? `<span class="chip ok">Auto reminders on</span>` : ""}${c.emailOptOut ? `<span class="chip bad">Unsubscribed ${esc(fmt(c.emailOptOut))}</span>` : ""}${c.example ? '<span class="chip example">Example</span>' : ""}</div></div>
     ${canEdit() ? `<button class="icon-btn" data-act="editcust" data-id="${c.id}" aria-label="Edit customer">${icon("edit", 20)}</button>` : ""}</div>
     <div class="contact">${contact}</div></section>
 
@@ -662,6 +667,7 @@ function viewSettings() {
     ${settingsRow("settings/team", "team", "Team", canAdmin() ? "Add technicians and office staff" : "See who's on the team")}
     ${settingsRow("settings/reminders", "bell", "Reminders & notifications", S.pushOn ? "Notifications on for this phone" : "Morning summary, automatic messages")}
     ${canAdmin() ? settingsRow("settings/quickbooks", "swap", "QuickBooks", qbSummary()) : ""}
+    ${canAdmin() ? settingsRow("campaigns", "mail", "Email campaigns", "Send one email to many customers") : ""}
     ${settingsRow("settings/data", "download", "Import & export", canAdmin() ? "Import from QuickBooks, spreadsheets, backup" : "Spreadsheet or full backup")}
     ${canAdmin() ? settingsRow("settings/billing", "card", "Billing", billingSummary()) : ""}
   </div></section>
@@ -974,6 +980,128 @@ async function impUndo() {
   });
 }
 
+/* ---------------------------------------------------------------- Email campaigns */
+let campPoll = null;
+async function loadCampaigns() {
+  if (!S.org || !canAdmin()) return;
+  try { S.campaigns = await S.be.campaigns(S.org.id); } catch (e) { S.campaigns = S.campaigns || []; }
+  const m = S.route.match(/^campaigns\/(?!new)(.+)$/);
+  if (m) { try { S.campMsgs = { id: m[1], list: await S.be.campaignMessages(m[1]) }; } catch {} }
+  if (S.route.startsWith("campaigns")) render(true);
+  clearTimeout(campPoll);
+  if ((S.campaigns || []).some((c) => c.status === "sending" || (c.status === "scheduled" && new Date(c.scheduled_at) <= new Date())) && S.route.startsWith("campaigns")) campPoll = setTimeout(loadCampaigns, 10000);
+}
+const emailReadyHere = () => !!((S.integ && S.integ.gmail) || (S.status && S.status.channels && S.status.channels.email) || DEMO);
+const campLimit = () => Number(settings().campaignDailyLimit) || (S.integ && S.integ.gmail ? 400 : 1000);
+function campDraft() {
+  if (!S.camp) S.camp = { group: "all", mode: "implied", picked: new Set(), q: "", tpl: "blank", subject: TEMPLATES[0].subject, body: TEMPLATES[0].body, when: "now", at: "", previewIdx: 0, showOut: false };
+  return S.camp;
+}
+/** Everyone in the chosen group, split into who gets it and who's left out (and why). */
+function campAudience() {
+  const D = campDraft(), t = today(), g = groups(t, maintDue, settings()).find((x) => x.id === D.group);
+  const pool = S.customers.filter((c) => (!c.example || DEMO) && (D.group === "custom" ? D.picked.has(c.id) : g.test(c)));
+  const yes = [], out = {};
+  for (const c of pool) { const st = emailStatus(c, t, D.mode); if (st.ok) yes.push(c); else (out[st.why] = out[st.why] || []).push(c); }
+  yes.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  return { yes, out, pool };
+}
+function viewCampaigns() {
+  const head = `${backTo("customers", "Customers")}<div class="page-h"><h1>Email campaigns</h1><div class="muted">Send one email to many customers at once</div></div>`;
+  if (!canAdmin()) return head + `<div class="list"><div class="empty">Only company admins can send campaigns.</div></div>`;
+  const list = S.campaigns;
+  const chip = (c) => ({ scheduled: new Date(c.scheduled_at) > new Date() ? ["Scheduled", "acc"] : ["Starting", "acc"], sending: ["Sending", "warn"], sent: ["Sent", "ok"], cancelled: ["Cancelled", ""] }[c.status] || [c.status, ""]);
+  return head + `${writable() ? `<a class="btn primary block" href="#campaigns/new" data-act="camp-new">${icon("mail", 18)} New email</a>` : ""}
+  <section class="section"><div class="list">${list === undefined ? `<div class="empty">Loading…</div>` : list.map((c) => { const [l, k] = chip(c);
+    return `<a class="item link" href="#campaigns/${c.id}"><span class="row-ic">${icon("send", 20)}</span><div class="body"><div class="title">${esc(c.subject)}</div><div class="sub">${c.status === "scheduled" ? `For ${esc(fmtWhen(c.scheduled_at))}` : `${c.sent} of ${c.total} sent`}${c.failed ? ` · ${c.failed} failed` : ""} · ${esc(fmtIso(c.created_at))}</div></div><span class="chip ${k}">${l}</span></a>`; }).join("") || `<div class="empty">No campaigns yet. Try a fall tune-up reminder to everyone due.</div>`}</div></section>
+  <div class="small muted pad">Every email includes your company details and an unsubscribe link, as Canada's anti-spam law requires. People who unsubscribe are never emailed again.</div>`;
+}
+const fmtWhen = (iso) => new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+function viewCampaignNew() {
+  const D = campDraft(), A = campAudience(), org = S.org, s = settings();
+  const head = `${backTo("campaigns", "Email campaigns")}<div class="page-h"><h1>New email</h1></div>`;
+  if (!canAdmin() || !writable()) return head + `<div class="list"><div class="empty">${!canAdmin() ? "Only company admins can send campaigns." : `${esc(org.name)} is read-only right now.`}</div></div>`;
+  const G = groups(today(), maintDue, s);
+  const outN = Object.values(A.out).reduce((a, l) => a + l.length, 0);
+  const prev = A.yes[Math.min(D.previewIdx, Math.max(0, A.yes.length - 1))];
+  const r = renderEmail({ subject: D.subject, body: D.body }, prev || { name: "Sample Customer" }, { ...org, settings: s }, { maintDue });
+  const days = Math.ceil(A.yes.length / campLimit());
+  const ready = emailReadyHere() && s.mailingAddress && A.yes.length && D.subject.trim() && D.body.trim() && (D.when === "now" || D.at);
+  const custom = D.group === "custom" ? (() => {
+    const q = D.q.toLowerCase(), all = S.customers.filter((c) => (!c.example || DEMO) && (!q || `${c.name} ${c.email}`.toLowerCase().includes(q))).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    return `<div class="search">${icon("search", 18)}<input type="search" id="camp-q" placeholder="Find customers" value="${esc(D.q)}"></div>
+    <div class="list camp-pick">${all.slice(0, 200).map((c) => { const st = emailStatus(c, today(), D.mode); return `<label class="item check-item ${st.ok ? "" : "dim"}"><input type="checkbox" data-camp-pick="${c.id}" ${D.picked.has(c.id) ? "checked" : ""} ${st.ok ? "" : "disabled"}><div class="body"><div class="title">${esc(c.name)}</div><div class="sub">${esc(st.ok ? c.email : WHY_LABEL[st.why])}</div></div></label>`; }).join("")}</div>`;
+  })() : "";
+  return head + `
+  ${emailReadyHere() ? "" : `<div class="banner bad">${icon("mail", 20)}<div class="body"><strong>Connect an email account first</strong><div class="small">Campaigns are sent from your company's email.</div></div><a class="btn sm primary" href="#settings/reminders">Set up</a></div>`}
+  ${s.mailingAddress ? "" : `<form class="card" data-form="camp-address"><strong>Your business mailing address</strong><div class="small muted">Canada's anti-spam law requires it at the bottom of every marketing email. You only need to add it once.</div>
+    <label class="field"><span>Mailing address</span><input name="addr" id="camp-addr" required placeholder="123 Main St, Barrie, ON L4M 1A1"></label><button class="btn primary sm" type="submit">Save address</button></form>`}
+
+  <section class="card"><h3>1. Who gets it</h3>
+    <div class="chips wrap">${G.map((g) => `<button data-act="camp-group" data-v="${g.id}" aria-pressed="${D.group === g.id}">${esc(g.label)}</button>`).join("")}</div>
+    ${custom}
+    <div class="camp-count"><span class="big-date num">${A.yes.length}</span><span>${A.yes.length === 1 ? "customer will get it" : "customers will get it"}</span></div>
+    ${outN ? `<button class="btn sm quiet" data-act="camp-out">${D.showOut ? "Hide" : "Show"} ${outN} left out</button>${D.showOut ? `<div class="small">${Object.entries(A.out).map(([why, l]) => `<div class="camp-out"><strong>${esc(WHY_LABEL[why])}:</strong> ${l.slice(0, 8).map((c) => esc(c.name)).join(", ")}${l.length > 8 ? ` and ${l.length - 8} more` : ""}</div>`).join("")}</div>` : ""}` : ""}
+    <details class="camp-rules"><summary class="small">Who are we allowed to email?</summary>
+      <label class="check"><input type="radio" name="camp-mode" value="implied" ${D.mode === "implied" ? "checked" : ""}><span>Customers who agreed to reminders, had a job in the last 2 years, or were added in the last 6 months <span class="muted">(Canadian anti-spam law allows this)</span></span></label>
+      <label class="check"><input type="radio" name="camp-mode" value="express" ${D.mode === "express" ? "checked" : ""}><span>Only customers who agreed to reminders</span></label>
+      <div class="small muted">People who unsubscribed are never included, whichever you pick.</div></details>
+  </section>
+
+  <section class="card"><h3>2. Your message</h3>
+    <label class="field"><span>Start from</span><select id="camp-tpl">${TEMPLATES.map((t) => `<option value="${t.id}" ${D.tpl === t.id ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select></label>
+    <label class="field"><span>Subject</span><input id="camp-subject" maxlength="150" value="${esc(D.subject)}" placeholder="What's it about?"></label>
+    <label class="field"><span>Message</span><textarea id="camp-body" rows="10">${esc(D.body)}</textarea></label>
+    <div class="small muted">Tap to add personal details, filled in for each customer:</div>
+    <div class="chips wrap">${TAGS.map((t) => `<button type="button" data-act="camp-tag" data-v="${t}">{${t}}</button>`).join("")}</div>
+  </section>
+
+  <section class="card"><div class="setting"><div class="body"><h3>3. Preview</h3><div class="small muted">${prev ? `As ${esc(prev.name)} will see it` : "Pick some customers to preview"}</div></div>
+    ${A.yes.length > 1 ? `<span class="row-btns"><button class="icon-btn plain" data-act="camp-prev" data-v="-1" aria-label="Previous customer">${icon("back", 18)}</button><button class="icon-btn plain" data-act="camp-prev" data-v="1" aria-label="Next customer">${icon("chevron", 18)}</button></span>` : ""}</div>
+    <div class="camp-preview"><div class="camp-meta"><span class="muted">From</span> ${esc(org.name)}${S.integ && S.integ.gmail ? ` &lt;${esc(S.integ.gmail)}&gt;` : ""}<br><span class="muted">Subject</span> <strong>${esc(r.subject || "(no subject)")}</strong></div><pre>${esc(r.text)}</pre></div>
+    <button class="btn sm" data-act="camp-test" ${emailReadyHere() && D.subject.trim() ? "" : "disabled"}>${icon("send", 16)} Send me a test</button>
+  </section>
+
+  <section class="card"><h3>4. When</h3>
+    <label class="check"><input type="radio" name="camp-when" value="now" ${D.when === "now" ? "checked" : ""}><span>Send now</span></label>
+    <label class="check"><input type="radio" name="camp-when" value="later" ${D.when === "later" ? "checked" : ""}><span>Schedule for later</span></label>
+    ${D.when === "later" ? `<label class="field"><span>Date and time</span><input type="datetime-local" id="camp-at" value="${esc(D.at)}"></label>` : ""}
+    <div class="small muted">Sent one at a time${S.integ && S.integ.gmail ? ` from ${esc(S.integ.gmail)}` : ""}, up to ${campLimit()} a day${days > 1 ? `, so this will take about ${days} days` : ""}.${S.integ && S.integ.gmail ? " Gmail allows about 500 a day (2,000 with Google Workspace)." : ""}</div>
+  </section>
+  <button class="btn primary block" data-act="camp-send" ${ready ? "" : "disabled"}>${D.when === "later" && D.at ? `Schedule for ${A.yes.length} customer${A.yes.length === 1 ? "" : "s"}` : `Send to ${A.yes.length} customer${A.yes.length === 1 ? "" : "s"}`}</button>`;
+}
+function viewCampaign(id) {
+  const c = (S.campaigns || []).find((x) => x.id === id);
+  const head = `${backTo("campaigns", "Email campaigns")}`;
+  if (!c) return head + `<div class="empty">${S.campaigns === undefined ? "Loading…" : "Campaign not found."}</div>`;
+  const msgs = S.campMsgs && S.campMsgs.id === id ? S.campMsgs.list : null;
+  const F = S.campFilter || "all", label = { queued: "Waiting", sent: "Sent", failed: "Failed", skipped: "Skipped" };
+  const shown = (msgs || []).filter((m) => F === "all" || m.status === F);
+  const done = c.sent + c.failed + c.skipped, pct = c.total ? Math.round((done / c.total) * 100) : 0;
+  const live = c.status === "sending" || c.status === "scheduled";
+  return head + `<div class="page-h"><h1>${esc(c.subject)}</h1><div class="muted">${esc(c.audience || "")}${c.audience ? " · " : ""}created ${esc(fmtIso(c.created_at))}</div></div>
+  ${c.last_error && live ? `<div class="banner warn">${icon("mail", 20)}<div class="body"><strong>Sending is paused</strong><div class="small">${esc(c.last_error)}</div></div></div>` : ""}
+  <section class="card"><div class="setting"><div class="body"><strong>${c.status === "scheduled" && new Date(c.scheduled_at) > new Date() ? `Scheduled for ${esc(fmtWhen(c.scheduled_at))}` : c.status === "sending" || c.status === "scheduled" ? "Sending…" : c.status === "sent" ? `Finished ${esc(fmtWhen(c.finished_at))}` : "Cancelled"}</strong>
+    <div class="small muted">${c.sent} sent · ${c.failed} failed · ${c.skipped} skipped · ${c.total - done} waiting</div></div>${live ? `<button class="btn sm danger" data-act="camp-cancel" data-id="${c.id}">Cancel</button>` : ""}</div>
+    <div class="progress"><i style="width:${pct}%"></i></div>
+    ${live && c.total - done > campLimit() ? `<div class="small muted">Up to ${campLimit()} go out a day, so the rest will follow over the next few days.</div>` : ""}</section>
+  <div class="row-btns"><button class="btn" data-act="camp-dup" data-id="${c.id}">${icon("copy", 16)} Use again</button></div>
+  <details class="card"><summary><strong>The message</strong></summary><pre class="camp-body">${esc(c.body)}</pre></details>
+  <section class="section"><div class="section-h"><h2>Recipients</h2></div>
+    <div class="chips">${["all", "sent", "failed", "skipped", "queued"].map((k) => `<button data-act="camp-filter" data-v="${k}" aria-pressed="${F === k}">${k === "all" ? "All" : label[k]}</button>`).join("")}</div>
+    <div class="list">${msgs === null ? `<div class="empty">Loading…</div>` : shown.slice(0, 300).map((m) => `<div class="item"><div class="body"><div class="title">${esc(m.name || m.email)}</div><div class="sub">${esc(m.email)}${m.error ? ` · ${esc(m.error)}` : ""}${m.sent_at ? ` · ${esc(fmtWhen(m.sent_at))}` : ""}</div></div><span class="chip ${m.status === "sent" ? "ok" : m.status === "failed" ? "bad" : ""}">${label[m.status]}</span></div>`).join("") || `<div class="empty small">None here.</div>`}</div></section>`;
+}
+async function campSend() {
+  const D = campDraft(), A = campAudience();
+  const at = D.when === "later" && D.at ? new Date(D.at) : null;
+  if (at && at < new Date()) { toast("Pick a time in the future."); return; }
+  const audience = D.group === "custom" ? "Chosen customers" : groups(today(), maintDue, settings()).find((g) => g.id === D.group).label;
+  const id = await S.be.createCampaign(S.org.id, { name: audience, subject: D.subject.trim(), body: D.body.trim(), audience, scheduledAt: at ? at.toISOString() : null,
+    recipients: A.yes.map((c) => ({ customer_id: c.id, email: String(c.email).trim(), name: c.name })) });
+  if (!at) S.be.startCampaign(S.org.id, id).catch(() => {});
+  S.camp = null; toast(at ? `Scheduled for ${fmtWhen(at.toISOString())}` : "Sending now. You can leave this screen.");
+  await loadCampaigns(); go(`campaigns/${id}`);
+}
 /* ---------------------------------------------------------------- QuickBooks Online sync */
 let qbPoll = null;
 async function loadQb(poll) {
@@ -1318,6 +1446,7 @@ const TOUR = [
   { ch: "Customer page", route: custRoute, sel: '[data-tour="todo"]', optional: true, when: () => S.customers.length, t: () => "To-dos for this customer", d: () => "Call-backs, quotes to send, parts to order. Each gets a due date and shows on Today when it's time." },
   { ch: "Customer page", route: custRoute, sel: '[data-tour="equipment"]', optional: true, when: () => S.customers.length, t: () => "Their equipment", d: () => "Model, serial, install year, filter size, warranty and notes. Older systems show up as replacement leads in Insights." },
   { ch: "Customers", route: "customers", sel: '.tabbar a[href="#customers"]', t: () => "All your customers", d: () => "Search by name, phone, address or serial number, and filter to who's due, on a plan or getting automatic reminders." },
+  { ch: "Customers", route: "customers", sel: 'a[href="#campaigns"]', when: () => canAdmin(), t: () => "Email many customers at once", d: () => "Send a fall tune-up reminder, a promotion or your holiday hours to a group: everyone due, plan members, older systems, or people you pick. Each email is personal, and the unsubscribe link and your business details are added for you." },
   { ch: "Calendar", route: "calendar", sel: '[data-act="cal-sync"]', fallback: '.tabbar a[href="#calendar"]', t: () => "Your calendar, on your phone", d: () => "Booked visits, tune-ups and follow-ups in one place. Sync to phone adds them to your phone's own calendar and keeps them up to date." },
   { ch: "Calendar", route: "calendar", sel: ".fab", optional: true, when: () => canEdit() && S.customers.length, t: () => "Book a visit", d: () => "Pick the customer, the day and the time. It shows on Today that morning and in your morning summary." },
   { ch: "Insights", route: "insights", sel: '.tabbar a[href="#insights"]', t: () => "See what it's worth", d: () => "Revenue, plan members, how many reminders went out for you and the tune-ups they brought in, plus replacement work waiting in your customer list." },
@@ -1753,6 +1882,17 @@ document.addEventListener("click", async (ev) => {
     case "imp-all": { const k = el.dataset.k, all = !!el.dataset.v, P = S.imp.plan, n = (k === "chg" ? P.changes : k === "jchg" ? P.changed : k === "del" ? P.missing : P.missing).length;
       if (k === "chg" || k === "jchg") S.imp.off[k] = all ? new Set() : new Set([...Array(n).keys()]); else S.imp.on[k] = all ? new Set([...Array(n).keys()]) : new Set();
       render(true); break; }
+    case "camp-new": S.camp = null; break;
+    case "camp-group": { const D = campDraft(); D.group = el.dataset.v; D.previewIdx = 0; render(true); break; }
+    case "camp-out": campDraft().showOut = !campDraft().showOut; render(true); break;
+    case "camp-prev": { const D = campDraft(), n = campAudience().yes.length; D.previewIdx = (D.previewIdx + Number(el.dataset.v) + n) % Math.max(1, n); render(true); break; }
+    case "camp-tag": { const ta = $("#camp-body"), tag = `{${el.dataset.v}}`, D = campDraft(); const at = ta.selectionStart ?? ta.value.length; D.body = ta.value.slice(0, at) + tag + ta.value.slice(ta.selectionEnd ?? at); render(true); const t2 = $("#camp-body"); t2.focus(); t2.setSelectionRange(at + tag.length, at + tag.length); break; }
+    case "camp-test": busy(async () => { const D = campDraft(), A = campAudience(); const r = await S.be.testCampaign(S.org.id, { subject: D.subject, body: D.body, customerId: (A.yes[D.previewIdx] || {}).id }); toast(r && r.ok ? `Test sent to ${S.me.email}` : (r && r.detail) || "The test didn't send. Check the email account in Settings → Reminders."); }); break;
+    case "camp-send": { const A = campAudience(), D = campDraft(), n = A.yes.length;
+      openSheet({ type: "confirm", title: D.when === "later" ? `Schedule this email for ${n} customer${n === 1 ? "" : "s"}?` : `Send this email to ${n} customer${n === 1 ? "" : "s"}?`, text: `Subject: “${D.subject.trim()}”. ${n > campLimit() ? `Up to ${campLimit()} go out a day, so it'll take about ${Math.ceil(n / campLimit())} days. ` : ""}You can cancel while it's sending.`, yes: D.when === "later" ? "Schedule" : "Send", run: () => busy(campSend) }); break; }
+    case "camp-cancel": openSheet({ type: "confirm", title: "Cancel this campaign?", text: "Emails already sent can't be unsent. Everyone still waiting won't get it.", yes: "Cancel campaign", run: () => busy(async () => { await S.be.cancelCampaign(el.dataset.id); toast("Cancelled"); await loadCampaigns(); }) }); break;
+    case "camp-dup": { const c = S.campaigns.find((x) => x.id === el.dataset.id); S.camp = null; const D = campDraft(); D.subject = c.subject; D.body = c.body; D.tpl = ""; go("campaigns/new"); break; }
+    case "camp-filter": S.campFilter = el.dataset.v; render(true); break;
     case "qb-connect": busy(async () => { const r = await S.be.qbConnect(S.org.id); if (DEMO) { toast("In the real app this opens the QuickBooks sign-in."); S.qb = await S.be.qbStatus(S.org.id); await refresh(true); render(); return; } location.href = r.url; }); break;
     case "qb-sync": busy(async () => { S.qb = { ...S.qb, syncing: true }; render(true); const r = await S.be.qbSync(S.org.id); await refresh(true); await loadQb(); toast(r && r.error ? `Sync problem: ${r.error}` : r && r.skipped ? "A sync is already running." : "Up to date with QuickBooks"); }); break;
     case "qb-disconnect": openSheet({ type: "confirm", title: "Disconnect QuickBooks?", text: `Changes in QuickBooks will stop coming into ${PLATFORM}. Everything already here stays. You can reconnect anytime.`, yes: "Disconnect", run: () => busy(async () => { await S.be.qbDisconnect(S.org.id); S.qb = null; toast("QuickBooks disconnected"); render(); }) }); break;
@@ -1894,6 +2034,11 @@ document.addEventListener("click", async (ev) => {
 
 document.addEventListener("change", async (ev) => {
   const t = ev.target;
+  if (t.id === "camp-tpl") { const D = campDraft(), tp = TEMPLATES.find((x) => x.id === t.value); D.tpl = t.value; if (tp) { D.subject = tp.subject; D.body = tp.body; } render(true); return; }
+  if (t.name === "camp-mode") { campDraft().mode = t.value; render(true); return; }
+  if (t.name === "camp-when") { campDraft().when = t.value; render(true); return; }
+  if (t.id === "camp-at") { campDraft().at = t.value; render(true); return; }
+  if (t.dataset.campPick) { const D = campDraft(); if (t.checked) D.picked.add(t.dataset.campPick); else D.picked.delete(t.dataset.campPick); render(true); return; }
   if (t.id === "imp-file" && t.files && t.files[0]) { impLoad(t.files[0]); t.value = ""; return; }
   if (t.dataset.impCol) { const k = t.dataset.impCol; if (t.value === "") delete S.imp.map[k]; else { for (const x of Object.keys(S.imp.map)) if (S.imp.map[x] === Number(t.value)) delete S.imp.map[x]; S.imp.map[k] = Number(t.value); } impPlan(); render(true); return; }
   if (t.id === "imp-dates") { S.imp.dateOrder = t.value; impPlan(); render(true); return; }
@@ -1930,6 +2075,9 @@ document.addEventListener("change", async (ev) => {
 });
 document.addEventListener("input", (ev) => {
   const t = ev.target;
+  if (t.id === "camp-subject") { campDraft().subject = t.value; const pos = t.selectionStart; render(true); const x = $("#camp-subject"); x.focus(); try { x.setSelectionRange(pos, pos); } catch {} return; }
+  if (t.id === "camp-body") { campDraft().body = t.value; const pos = t.selectionStart, top = t.scrollTop; render(true); const x = $("#camp-body"); x.focus(); x.scrollTop = top; try { x.setSelectionRange(pos, pos); } catch {} return; }
+  if (t.id === "camp-q") { campDraft().q = t.value; const pos = t.selectionStart; render(true); const x = $("#camp-q"); x.focus(); try { x.setSelectionRange(pos, pos); } catch {} return; }
   if (t.id === "au-q") { S.adminUserQ = t.value; const pos = t.selectionStart; render(); const s = $("#au-q"); s.focus(); try { s.setSelectionRange(pos, pos); } catch {} return; }
   if (t.id === "search") { S.q = t.value; const pos = t.selectionStart; render(); const s = $("#search"); s.focus(); try { s.setSelectionRange(pos, pos); } catch {} }
   if (t.dataset.w && S.wizard) { S.wizard.d[t.dataset.w] = t.value; if (t.dataset.w === "name") { const p = document.querySelector(".preview"); if (p) p.outerHTML = wizardPreview(S.wizard.d); } }
@@ -1993,6 +2141,10 @@ document.addEventListener("submit", async (ev) => {
       });
       closeSheet(); toast("Job saved"); return;
     }
+    if (kind === "camp-address") {
+      const settings2 = { ...(S.org.settings || {}), mailingAddress: d.addr.trim() };
+      await S.be.updateOrg(S.org.id, { settings: settings2 }); S.org.settings = settings2; toast("Address saved"); render(true); return;
+    }
     if (kind === "admin-trial") {
       await S.be.adminSetTrial(m.orgId, new Date(d.date + "T23:59:00").toISOString()); closeSheet(); toast(`Trial runs until ${fmt(d.date)}`); await loadAdmin(); return;
     }
@@ -2028,7 +2180,7 @@ document.addEventListener("submit", async (ev) => {
     if (kind === "consent") {
       if (!d.agree) return;
       if (!d.email && !d.sms) { toast("Pick email, text, or both."); return; }
-      edit(m.cid, (c) => { c.autoNotify = { on: true, email: !!d.email, sms: !!d.sms, consentDate: today(), consentBy: S.me ? S.me.email : "" }; });
+      edit(m.cid, (c) => { c.autoNotify = { on: true, email: !!d.email, sms: !!d.sms, consentDate: today(), consentBy: S.me ? S.me.email : "" }; delete c.emailOptOut; });
       closeSheet(); toast("Automatic reminders on"); return;
     }
     if (kind === "company") {

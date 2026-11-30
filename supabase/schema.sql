@@ -364,16 +364,19 @@ $$;
 create or replace function public.unsubscribe_info(p_token text) returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object('org', o.name, 'color', o.brand_color, 'logo', o.logo, 'phone', o.phone,
-                            'off', not coalesce((c.data -> 'autoNotify' ->> 'on')::boolean, false))
+                            'off', c.data ? 'emailOptOut')
   from customers c join organizations o on o.id = c.org_id where c.unsub_token = p_token;
 $$;
 create or replace function public.unsubscribe(p_token text) returns boolean
 language plpgsql security definer set search_path = public as $$
 begin
+  -- One switch for everything: automatic reminders off, and no more emails (campaigns included).
   update customers set
-    data = jsonb_set(jsonb_set(data, '{autoNotify,on}', 'false'::jsonb, true), '{autoNotify,optedOutAt}', to_jsonb(to_char(now(), 'YYYY-MM-DD')), true),
+    data = case when data ? 'autoNotify'
+      then jsonb_set(jsonb_set(data, '{autoNotify,on}', 'false'::jsonb, true), '{autoNotify,optedOutAt}', to_jsonb(to_char(now(), 'YYYY-MM-DD')), true)
+      else data end || jsonb_build_object('emailOptOut', to_char(now(), 'YYYY-MM-DD')),
     updated_at = now()
-  where unsub_token = p_token and data ? 'autoNotify';
+  where unsub_token = p_token;
   return found;
 end $$;
 
@@ -646,6 +649,87 @@ begin
     'syncing', q.sync_started_at is not null and q.sync_started_at > now() - interval '10 minutes', 'error_log', q.error_log);
 end $$;
 
+-- Email campaigns: one email per customer, sent by the reminder service a batch at a time
+-- (within the company's daily limit). Created and cancelled through the functions below.
+create table if not exists public.campaigns (
+  id           uuid primary key default gen_random_uuid(),
+  org_id       uuid not null references public.organizations(id) on delete cascade,
+  created_by   uuid references auth.users(id) on delete set null,
+  name         text not null default '',
+  subject      text not null,
+  body         text not null,
+  audience     text not null default '',
+  status       text not null default 'scheduled' check (status in ('scheduled', 'sending', 'sent', 'cancelled')),
+  scheduled_at timestamptz not null default now(),
+  created_at   timestamptz not null default now(),
+  started_at   timestamptz,
+  finished_at  timestamptz,
+  total        integer not null default 0,
+  sent         integer not null default 0,
+  failed       integer not null default 0,
+  skipped      integer not null default 0,
+  last_error   text
+);
+alter table public.campaigns add column if not exists lock_until timestamptz;
+create index if not exists campaigns_org_idx on public.campaigns (org_id, created_at desc);
+create index if not exists campaigns_due_idx on public.campaigns (status, scheduled_at);
+create table if not exists public.campaign_messages (
+  id          bigint generated always as identity primary key,
+  campaign_id uuid not null references public.campaigns(id) on delete cascade,
+  org_id      uuid not null references public.organizations(id) on delete cascade,
+  customer_id text not null,
+  email       text not null,
+  name        text not null default '',
+  status      text not null default 'queued' check (status in ('queued', 'sent', 'failed', 'skipped')),
+  error       text,
+  sent_at     timestamptz,
+  unique (campaign_id, customer_id)
+);
+create index if not exists campaign_messages_queue_idx on public.campaign_messages (campaign_id, status);
+create index if not exists campaign_messages_org_sent_idx on public.campaign_messages (org_id, sent_at);
+alter table public.campaigns enable row level security;
+alter table public.campaign_messages enable row level security;
+drop policy if exists campaigns_read on public.campaigns;
+create policy campaigns_read on public.campaigns for select using (public.is_org_admin(org_id) or public.is_platform_admin());
+drop policy if exists campaign_messages_read on public.campaign_messages;
+create policy campaign_messages_read on public.campaign_messages for select using (public.is_org_admin(org_id) or public.is_platform_admin());
+grant select on public.campaigns, public.campaign_messages to authenticated;
+
+create or replace function public.create_campaign(p_org uuid, p_name text, p_subject text, p_body text, p_audience text, p_recipients jsonb, p_scheduled_at timestamptz default null)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare cid uuid; n int;
+begin
+  if not (public.is_org_admin(p_org) or public.is_platform_admin()) then raise exception 'Only company admins can send campaigns'; end if;
+  if not public.org_writable(p_org) then raise exception 'This company is read-only right now'; end if;
+  if coalesce(trim(p_subject), '') = '' or coalesce(trim(p_body), '') = '' then raise exception 'Add a subject and a message'; end if;
+  n := jsonb_array_length(coalesce(p_recipients, '[]'::jsonb));
+  if n = 0 then raise exception 'No one to send to'; end if;
+  if n > 5000 then raise exception 'Up to 5,000 people per campaign'; end if;
+  insert into campaigns (org_id, created_by, name, subject, body, audience, scheduled_at)
+    values (p_org, auth.uid(), left(coalesce(p_name, ''), 120), left(p_subject, 200), left(p_body, 20000), left(coalesce(p_audience, ''), 200), coalesce(p_scheduled_at, now()))
+    returning id into cid;
+  -- one message per customer, and never two to the same address
+  insert into campaign_messages (campaign_id, org_id, customer_id, email, name)
+    select distinct on (lower(r->>'email')) cid, p_org, r->>'customer_id', lower(trim(r->>'email')), coalesce(r->>'name', '')
+    from jsonb_array_elements(p_recipients) r
+    where coalesce(r->>'customer_id', '') <> '' and (r->>'email') ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    on conflict do nothing;
+  update campaigns set total = (select count(*) from campaign_messages where campaign_id = cid) where id = cid;
+  return cid;
+end $$;
+
+create or replace function public.cancel_campaign(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare o uuid;
+begin
+  select org_id into o from campaigns where id = p_id;
+  if o is null or not (public.is_org_admin(o) or public.is_platform_admin()) then raise exception 'Not allowed'; end if;
+  update campaign_messages set status = 'skipped', error = 'Cancelled' where campaign_id = p_id and status = 'queued';
+  update campaigns set status = 'cancelled', finished_at = now(),
+    skipped = (select count(*) from campaign_messages where campaign_id = p_id and status = 'skipped')
+    where id = p_id and status in ('scheduled', 'sending');
+end $$;
+
 -- Invitations that haven't been accepted yet, for the platform admin's Users tab.
 create or replace function public.admin_list_invites() returns table (id uuid, email text, org_id uuid, org_name text, role text, created_at timestamptz, invited_by text)
 language plpgsql stable security definer set search_path = public as $$
@@ -659,11 +743,11 @@ end $$;
 revoke all on function public.billing_state(uuid), public.org_readable(uuid), public.org_writable(uuid), public.org_billing_status(uuid), public.active_org_ids(),
   public.accept_terms(text), public.admin_set_comp(uuid, boolean), public.admin_set_disabled(uuid, boolean), public.admin_set_trial(uuid, timestamptz),
   public.admin_set_pricing(jsonb), public.admin_set_legal(jsonb), public.set_platform_gmail(text, text), public.platform_email_status(),
-  public.admin_list_orgs(), public.admin_list_users(), public.admin_list_invites(), public.touch_seen(uuid), public.qb_status(uuid), public.pricing() from public, anon;
+  public.admin_list_orgs(), public.admin_list_users(), public.admin_list_invites(), public.touch_seen(uuid), public.qb_status(uuid), public.create_campaign(uuid, text, text, text, text, jsonb, timestamptz), public.cancel_campaign(uuid), public.pricing() from public, anon;
 grant execute on function public.billing_state(uuid), public.org_readable(uuid), public.org_writable(uuid), public.org_billing_status(uuid),
   public.accept_terms(text), public.admin_set_comp(uuid, boolean), public.admin_set_disabled(uuid, boolean), public.admin_set_trial(uuid, timestamptz),
   public.admin_set_pricing(jsonb), public.admin_set_legal(jsonb), public.set_platform_gmail(text, text), public.platform_email_status(),
-  public.admin_list_orgs(), public.admin_list_users(), public.admin_list_invites(), public.touch_seen(uuid), public.qb_status(uuid), public.pricing() to authenticated;
+  public.admin_list_orgs(), public.admin_list_users(), public.admin_list_invites(), public.touch_seen(uuid), public.qb_status(uuid), public.create_campaign(uuid, text, text, text, text, jsonb, timestamptz), public.cancel_campaign(uuid), public.pricing() to authenticated;
 grant select on public.org_billing to authenticated;
 
 -- The reminder service connects as service_role; make sure it can use everything above.

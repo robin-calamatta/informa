@@ -5,13 +5,13 @@ compatibility_date = "2025-09-01"
 
 # 12:00 UTC = 7 am in Toronto in winter, 8 am in summer.
 [triggers]
-crons = ["0 12 * * *"]
+crons = ["0 12 * * *", "*/5 * * * *"]   # daily reminders/billing/QuickBooks, and email campaigns every 5 minutes
 
 [vars]
 APP_URL = "https://informa-app.pages.dev"
 ALLOWED_ORIGINS = "https://informa-app.pages.dev,http://localhost:8788"
 PLATFORM_NAME = "informa"
-QB_ENV = "sandbox"
+QB_ENV = "production"
 EMAIL_FROM_ADDRESS = ""
 
 # Secrets (set by `npm run setup`, or `npx wrangler secret put NAME` from this folder):

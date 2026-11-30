@@ -162,6 +162,23 @@ assert.equal(info.org, "Greenleaf Mechanical"); assert.equal(info.off, false);
 assert.equal((await as(null, "select unsubscribe($1) ok", [unsub]))[0].ok, true);
 assert.equal((await as(null, "select unsubscribe_info($1) i", [unsub]))[0].i.off, true);
 assert.equal((await as(null, "select unsubscribe_info('nope') i"))[0].i, null);
+assert.ok((await db.query("select data from customers where id = 'c_green1'")).rows[0].data.emailOptOut, "unsubscribing also stops campaign emails");
+
+// Email campaigns: admins create them, duplicates and bad addresses are dropped, techs can't, other companies can't see them.
+const recips = [{ customer_id: "c1", email: "A@Example.com", name: "Ann" }, { customer_id: "c2", email: "a@example.com", name: "Ann again" }, { customer_id: "c3", email: "not-an-email", name: "Bad" }, { customer_id: "c4", email: "bo@example.com", name: "Bo" }];
+const camp = (await as("jayden", "select create_campaign($1, 'Fall', 'Furnace tune-ups', 'Hi {first name}', 'Everyone', $2::jsonb) id", [green, JSON.stringify(recips)]))[0].id;
+const cRow = (await as("jayden", "select * from campaigns where id = $1", [camp]))[0];
+assert.equal(cRow.total, 2, "one per address, invalid skipped"); assert.equal(cRow.status, "scheduled");
+assert.deepEqual((await as("jayden", "select email from campaign_messages where campaign_id = $1 order by email", [camp])).map((r) => r.email), ["a@example.com", "bo@example.com"]);
+await fails(as("tech", "select create_campaign($1, 'x', 's', 'b', '', $2::jsonb)", [green, JSON.stringify(recips)]), /Only company admins/);
+assert.equal((await as("tech", "select * from campaigns")).length, 0, "techs don't see campaigns");
+assert.equal((await as("other", "select * from campaigns")).length, 0, "other companies don't see them");
+await fails(as("jayden", "insert into campaigns (org_id, subject, body) values ($1, 's', 'b')", [green]), /permission denied|row-level security/);
+await fails(as("jayden", "select create_campaign($1, 'x', '', 'b', '', $2::jsonb)", [green, JSON.stringify(recips)]), /subject/);
+await as("jayden", "select cancel_campaign($1)", [camp]);
+const cancelled = (await as("jayden", "select status, skipped from campaigns where id = $1", [camp]))[0];
+assert.equal(cancelled.status, "cancelled"); assert.equal(cancelled.skipped, 2);
+await fails(as("other", "select cancel_campaign($1)", [camp]), /Not allowed/);
 await fails(as(null, "select * from customers"), /permission denied/);
 await fails(as(null, "select claim_invites()"), /permission denied/);
 

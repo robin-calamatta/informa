@@ -128,6 +128,14 @@ Never paste your Stripe key into chat or commit it. Setup keeps it in `.setup.js
 - New users get a short tour the first time they open a company. It can be replayed anytime from **Settings → Help → App tour**. The **Getting started** checklist on Today walks new companies through their first customer, job, booking, notifications, team and email.
 - **Insights** (bottom tab) shows billed revenue, jobs, plan income and members, repeat customers, the reminders Informa sent and the tune-ups they led to, and replacement leads.
 
+## Email campaigns
+
+Customers → **Email customers** (admins). Pick a group (everyone, due for a tune-up, plan members, no job in a year, older systems, air conditioning, or people you choose), start from a template, add personal details like {first name} and {next tune-up}, preview it as each customer will see it, send yourself a test, then send now or schedule it.
+
+- **Permission (CASL):** by default it goes to customers who agreed to reminders, had a job in the last 2 years, or were added in the last 6 months. There's a stricter "only people who agreed" option. Anyone who unsubscribed is never included.
+- **Every email** ends with the company name, mailing address (asked for once), phone/email/website and an unsubscribe link. Unsubscribing stops campaigns and automatic reminders.
+- **Sending:** one personal email at a time from the company's connected Gmail (or Resend), checked every 5 minutes, up to 400 a day by default (Gmail allows about 500; set `campaignDailyLimit` in company settings for Google Workspace). Large lists continue over the following days. Progress, failures and skips are shown per recipient, and a campaign can be cancelled while sending.
+
 ## QuickBooks
 
 **Import** (Settings → Import & export) works with QuickBooks Online, QuickBooks Desktop and any spreadsheet. Re-importing an updated file shows what changed, adds what's new, and only deletes what you tick. Undo is available after each import.

@@ -107,6 +107,12 @@ export function supabaseBackend() {
     checkout: async (orgId, interval) => worker("/billing/checkout", { orgId, interval }, await token()),
     billingPortal: async (orgId) => worker("/billing/portal", { orgId }, await token()),
     qbStatus: async (orgId) => must(await sb.rpc("qb_status", { p_org: orgId })),
+    campaigns: async (orgId) => must(await sb.from("campaigns").select("*").eq("org_id", orgId).order("created_at", { ascending: false }).limit(100)),
+    campaignMessages: async (id) => must(await sb.from("campaign_messages").select("*").eq("campaign_id", id).order("id").limit(5000)),
+    createCampaign: async (orgId, c) => must(await sb.rpc("create_campaign", { p_org: orgId, p_name: c.name, p_subject: c.subject, p_body: c.body, p_audience: c.audience, p_recipients: c.recipients, p_scheduled_at: c.scheduledAt })),
+    cancelCampaign: async (id) => must(await sb.rpc("cancel_campaign", { p_id: id })),
+    startCampaign: async (orgId, campaignId) => worker("/campaign/start", { orgId, campaignId }, await token()),
+    testCampaign: async (orgId, c) => worker("/campaign/test", { orgId, ...c }, await token()),
     qbConnect: async (orgId) => worker("/qb/connect", { orgId }, await token()),
     qbSync: async (orgId, full) => worker("/qb/sync", { orgId, full: !!full }, await token()),
     qbDisconnect: async (orgId) => worker("/qb/disconnect", { orgId }, await token()),
@@ -181,7 +187,7 @@ export function demoBackend() {
   const data = { o_green: demoExamples(), o_north: [] };
   const team = { o_green: [{ user_id: "u_demo", email: me.email, full_name: "Jayden", role: "admin", pending: false }, { user_id: "u_t1", email: "mike@greenleafmech.com", full_name: "Mike", role: "tech", pending: false }, { user_id: "u_v1", email: "office@greenleafmech.com", full_name: "Sam (office)", role: "viewer", pending: false }, { user_id: null, email: "apprentice@example.com", full_name: "", role: "tech", pending: true, token: "demo123" }], o_north: [] };
   const sleep = (ms = 120) => new Promise((r) => setTimeout(r, ms));
-  let qbDemo = null;
+  let qbDemo = null; const camps = [], campMsgs = {};
   let session = { user: { id: me.id, email: me.email } };
   const integ = { gmail: null };
   const pricing = { currency: "cad", base_month: 1900, base_year: 19000, seat_month: 500, seat_year: 5000, included_users: 3, trial_days: 30, grace_days: 14 };
@@ -213,6 +219,23 @@ export function demoBackend() {
     integrations: async () => ({ sms: false, gmail: integ.gmail }), setSms: async () => {},
     setGmail: async (o, address) => { integ.gmail = address || null; }, testEmail: async () => ({ ok: true }), sendEmail: async () => ({ ok: true }), rotateCalendar: async () => "demo1111111111111111111111111111demo",
     acceptTerms: async () => {}, billingStatus: async (orgId) => ({ ...(bill[orgId] || bill.o_north), pricing }),
+    campaigns: async () => clone(camps), campaignMessages: async (id) => clone(campMsgs[id] || []),
+    createCampaign: async (orgId, c) => {
+      const id = "k_" + Math.random().toString(36).slice(2, 8), now = new Date().toISOString();
+      camps.unshift({ id, org_id: orgId, name: c.name, subject: c.subject, body: c.body, audience: c.audience, status: "scheduled", scheduled_at: c.scheduledAt || now, created_at: now, total: c.recipients.length, sent: 0, failed: 0, skipped: 0 });
+      campMsgs[id] = c.recipients.map((x, i) => ({ id: i + 1, customer_id: x.customer_id, email: x.email.toLowerCase(), name: x.name, status: "queued" }));
+      return id;
+    },
+    cancelCampaign: async (id) => { const c = camps.find((x) => x.id === id); c.status = "cancelled"; c.finished_at = new Date().toISOString(); for (const m of campMsgs[id]) if (m.status === "queued") { m.status = "skipped"; m.error = "Cancelled"; } c.skipped = campMsgs[id].filter((m) => m.status === "skipped").length; },
+    // The demo "sends" a couple every few seconds so the progress screen can be seen moving.
+    startCampaign: async (orgId, id) => {
+      const tick = () => { const c = camps.find((x) => x.id === id); if (!c || !["scheduled", "sending"].includes(c.status)) return;
+        c.status = "sending"; for (const m of campMsgs[id].filter((x) => x.status === "queued").slice(0, 2)) { m.status = "sent"; m.sent_at = new Date().toISOString(); }
+        c.sent = campMsgs[id].filter((m) => m.status === "sent").length;
+        if (!campMsgs[id].some((m) => m.status === "queued")) { c.status = "sent"; c.finished_at = new Date().toISOString(); } else setTimeout(tick, 2500); };
+      setTimeout(tick, 800); return { ok: true };
+    },
+    testCampaign: async () => ({ ok: true }),
     qbStatus: async () => qbDemo, qbConnect: async () => { qbDemo = { company_name: "Greenleaf Mechanical (sandbox)", environment: "sandbox", status: "connected", connected_at: new Date().toISOString(), last_sync_at: new Date(Date.now() - 4 * 60000).toISOString(), last_result: { added: 2, updated: 1, flagged: 0, jobsAdded: 5, jobsUpdated: 0, jobsFlagged: 0 }, changes: [{ at: new Date(Date.now() - 4 * 60000).toISOString(), kind: "updated", name: "Linda Marchetti", fields: ["phone"] }, { at: new Date(Date.now() - 4 * 60000).toISOString(), kind: "added", name: "Thomas Nguyen" }] };
       const gone = data.o_green[data.o_green.length - 1]; if (gone) { gone.qbDeleted = new Date().toISOString().slice(0, 10); qbDemo.changes.unshift({ at: new Date().toISOString(), kind: "flagged", name: gone.name }); }
       return { url: "" }; },

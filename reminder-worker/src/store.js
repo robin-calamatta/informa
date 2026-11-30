@@ -34,6 +34,24 @@ export function supabaseStore(env, fetchImpl = fetch) {
       const m = await call("GET", `/memberships?org_id=eq.${enc(orgId)}&user_id=eq.${enc(userId)}&select=role`);
       return m.length ? m[0].role : null;
     },
+    // ---- email campaigns
+    campaign: async (id) => (await call("GET", `/campaigns?id=eq.${enc(id)}&select=*`))[0] || null,
+    campaignsDue: (nowIso) => call("GET", `/campaigns?status=in.(scheduled,sending)&scheduled_at=lte.${enc(nowIso)}&order=scheduled_at.asc&select=*`),
+    campaignLock: async (id, now = new Date()) => {
+      const until = new Date(now.getTime() + 14 * 60000).toISOString();
+      const rows = await call("PATCH", `/campaigns?id=eq.${enc(id)}&or=(lock_until.is.null,lock_until.lt.${enc(now.toISOString())})`, { lock_until: until }, "return=representation");
+      return rows.length > 0;
+    },
+    updateCampaign: (id, patch) => call("PATCH", `/campaigns?id=eq.${enc(id)}`, patch, "return=minimal"),
+    campaignQueue: (id, limit) => call("GET", `/campaign_messages?campaign_id=eq.${enc(id)}&status=eq.queued&order=id.asc&limit=${Number(limit) || 1}&select=*`),
+    updateCampaignMessage: (id, patch) => call("PATCH", `/campaign_messages?id=eq.${enc(id)}`, patch, "return=minimal"),
+    campaignSentSince: async (orgId, sinceIso) => (await call("GET", `/campaign_messages?org_id=eq.${enc(orgId)}&status=eq.sent&sent_at=gte.${enc(sinceIso)}&select=id`)).length,
+    campaignCounts: async (id) => {
+      const rows = await call("GET", `/campaign_messages?campaign_id=eq.${enc(id)}&select=status`);
+      const n = { queued: 0, sent: 0, failed: 0, skipped: 0 };
+      for (const r of rows) n[r.status] = (n[r.status] || 0) + 1;
+      return n;
+    },
     // ---- QuickBooks
     qbConnections: () => call("GET", "/qb_connections?select=*"),
     qbConnection: async (orgId) => (await call("GET", `/qb_connections?org_id=eq.${enc(orgId)}&select=*`))[0] || null,

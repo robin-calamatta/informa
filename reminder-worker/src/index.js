@@ -9,6 +9,7 @@ import { buildIcs } from "../../shared/ics.js";
 import { todayIn } from "../../shared/logic.js";
 import { stripeReady, createCheckout, createPortal, switchInterval, syncSeats, billingFromSubscription, ensurePrices } from "../../shared/stripe.js";
 import { handleStripeWebhook, runBilling, platformMailer } from "../../shared/billing.js";
+import { runCampaigns, sendCampaignTest } from "../../shared/campaign-send.js";
 import { qbReady, signState, verifyState, authorizeUrl, exchangeCode, qbClient, revokeToken, verifyQbWebhook, webhookRealms, runQbSync, runQbAll } from "../../shared/qbo.js";
 
 // Opens a TLS connection for Gmail (port 465).
@@ -29,12 +30,18 @@ const cors = (env, request) => {
 /** Where to send people back to after Stripe: the address they came from if it's one of ours. */
 const returnUrlFor = (env, request) => { const o = (request.headers.get("Origin") || "").replace(/\/$/, ""); return allowedOrigins(env).includes(o) ? o : String(env.APP_URL || "").replace(/\/$/, ""); };
 
-const USER_ROUTES = ["/qb/connect", "/qb/sync", "/qb/disconnect", "/push/test", "/run", "/invite", "/email/test", "/email/send", "/billing/checkout", "/billing/portal", "/billing/switch", "/billing/seats", "/admin/user", "/admin/pricing", "/admin/test-email"];
+const USER_ROUTES = ["/campaign/start", "/campaign/test", "/qb/connect", "/qb/sync", "/qb/disconnect", "/push/test", "/run", "/invite", "/email/test", "/email/send", "/billing/checkout", "/billing/portal", "/billing/switch", "/billing/seats", "/admin/user", "/admin/pricing", "/admin/test-email"];
 
 export default {
   async scheduled(event, env, ctx) {
     const store = supabaseStore(env);
+    // Every 5 minutes: send the next batch of any email campaigns. Once a day: everything else too.
+    if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(runCampaigns(env, store, { connect }).then((r) => r.length && console.log("campaigns", JSON.stringify(r))).catch((e) => console.error("campaigns failed", e)));
+      return;
+    }
     ctx.waitUntil((async () => {
+      try { console.log("campaigns", JSON.stringify(await runCampaigns(env, store, { connect }))); } catch (e) { console.error("campaigns failed", e); }
       try { console.log("billing", JSON.stringify(await runBilling(env, store, { connect }))); } catch (e) { console.error("billing failed", e); }
       try { console.log("quickbooks", JSON.stringify(await runQbAll(env, store, { connect }))); } catch (e) { console.error("quickbooks failed", e); }
       try { console.log("reminders", JSON.stringify(await runAll(env, store, { connect }))); } catch (e) { console.error("reminders failed", e); }
@@ -172,6 +179,18 @@ export default {
         return json(r, r.ok ? 200 : 400);
       }
       if (!["admin", "platform"].includes(role)) return json({ error: "Only admins can do that." }, 403);
+
+      if (url.pathname === "/campaign/test") {
+        if (!user.email) return json({ error: "Your account has no email address." }, 400);
+        return json(await sendCampaignTest(env, store, { orgId: body.orgId, to: user.email, subject: String(body.subject || ""), body: String(body.body || ""), customerId: body.customerId, connect }));
+      }
+      if (url.pathname === "/campaign/start") {
+        const camp = await store.campaign(String(body.campaignId || ""));
+        if (!camp || camp.org_id !== body.orgId) return json({ error: "Campaign not found." }, 404);
+        // Start the first few right away; the rest go out every 5 minutes.
+        ctx.waitUntil(runCampaigns(env, store, { only: camp.id, maxPerRun: 15, delayMs: 700, connect }).catch((e) => console.error("campaign start", e)));
+        return json({ ok: true });
+      }
 
       if (url.pathname.startsWith("/qb/")) {
         if (!qbReady(env)) return json({ error: "QuickBooks isn't set up yet. Contact the platform admin." }, 503);

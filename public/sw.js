@@ -1,6 +1,6 @@
 // Service worker: makes the app open instantly and offline, and shows push notifications.
-const VERSION = "informa-20261122002852"; // stamped with a new value by every deploy, which is how phones know there is an update
-const SHELL = ["/", "/index.html", "/styles.css", "/config.js", "/js/app.js", "/js/util.js", "/js/backend.js", "/js/importer.js", "/vendor/supabase.js", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/apple-touch-icon.png", "/legal/terms.html", "/legal/privacy.html", "/legal/legal.css", "/legal/fill.js"];
+const VERSION = "informa-20261130215903"; // stamped with a new value by every deploy, which is how phones know there is an update
+const SHELL = ["/", "/index.html", "/styles.css", "/config.js", "/js/app.js", "/js/util.js", "/js/backend.js", "/js/importer.js", "/js/campaigns.js", "/vendor/supabase.js", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/apple-touch-icon.png", "/legal/terms.html", "/legal/privacy.html", "/legal/legal.css", "/legal/fill.js"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));

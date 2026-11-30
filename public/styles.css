@@ -398,3 +398,16 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .danger-text { color: var(--bad); }
 .qb-log summary { cursor: pointer; list-style: revert; }
 .qb-log pre { white-space: pre-wrap; word-break: break-all; font-size: .78rem; background: var(--sunk); padding: 10px; border-radius: 8px; max-height: 260px; overflow: auto; }
+
+/* email campaigns */
+.page-h-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.camp-count { display: flex; align-items: baseline; gap: 10px; margin-top: 6px; }
+.camp-count .big-date { font-size: 2rem; }
+.camp-out { margin-top: 4px; }
+.camp-pick { max-height: 320px; overflow: auto; }
+.check-item.dim { opacity: .55; }
+.camp-rules summary { cursor: pointer; color: var(--accent-strong); margin-top: 4px; }
+.camp-preview { border: 1px solid var(--line); border-radius: 12px; background: var(--sunk); overflow: hidden; }
+.camp-meta { padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: .9rem; line-height: 1.6; background: var(--surface); }
+.camp-preview pre, .camp-body { margin: 0; padding: 12px; white-space: pre-wrap; word-break: break-word; font-family: var(--font); font-size: .95rem; line-height: 1.5; }
+.camp-preview pre { max-height: 420px; overflow: auto; }

@@ -30,12 +30,12 @@
   const { data: info } = await sb.rpc("unsubscribe_info", { p_token: token });
   if (!info) return show(null, "Link not recognized", "This link doesn't match any customer. Please contact the company directly and they'll update your preferences.");
   const phone = info.phone ? ` at ${esc(info.phone)}` : "";
-  if (info.off) return show(info, "You're unsubscribed", `You won't get automatic reminders from ${esc(info.org)}. You can still reach them any time${phone}.`);
-  show(info, "Stop automatic reminders?", `You'll stop getting tune-up reminders and follow-up messages from ${esc(info.org)} by email and text.`, `<button id="go">Stop reminders</button>`);
+  if (info.off) return show(info, "You're unsubscribed", `You won't get any more emails or automatic reminders from ${esc(info.org)}. You can still reach them any time${phone}.`);
+  show(info, "Unsubscribe?", `You'll stop getting emails, tune-up reminders and follow-up messages from ${esc(info.org)}.`, `<button id="go">Unsubscribe</button>`);
   document.getElementById("go").onclick = async () => {
     const { error } = await sb.rpc("unsubscribe", { p_token: token });
     if (error) return show(info, "Something went wrong", "Please try again, or contact the company directly.");
-    show(info, "You're unsubscribed", `You won't get any more automatic reminders from ${esc(info.org)}. You can still reach them any time${phone}.`);
+    show(info, "You're unsubscribed", `You won't get any more emails or automatic reminders from ${esc(info.org)}. You can still reach them any time${phone}.`);
   };
 })();
 </script>
